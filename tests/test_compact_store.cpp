@@ -20,22 +20,6 @@ std::string big_body(int seed, std::size_t size) {
     return body;
 }
 
-std::string snapshot(const Indexer& indexer, int id_limit) {
-    std::string text;
-    for (int id = 0; id < id_limit; id++) {
-        if (!indexer.contains(id)) {
-            text += std::to_string(id) + ":-\n";
-            continue;
-        }
-        text += std::to_string(id) + ":" + indexer.get_key(id);
-        for (const Field& field : indexer.get_document(id).get_fields()) {
-            text += "|" + field.name + "=" + field.value;
-        }
-        text += "\n";
-    }
-    return text;
-}
-
 std::string live_documents(const Indexer& indexer, int id_limit) {
     std::string text;
     for (int id = 0; id < id_limit; id++) {
