@@ -39,7 +39,8 @@ std::size_t QueryError::offset() const {
 namespace {
 
 HighlightOptions highlight_options(const SnippetOptions& options) {
-    return {options.length, options.start_marker, options.end_marker, options.ellipsis};
+    return {options.length, options.start_marker, options.end_marker, options.ellipsis,
+            options.escape_html};
 }
 
 const std::string body_field = "body";

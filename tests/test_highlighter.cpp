@@ -389,3 +389,94 @@ TEST(highlight_field_scoped_plan_marks_completions_chosen_from_that_field) {
     CHECK_EQ(highlighter.snippet(text, searcher.plan("pa", "body")),
              "pad pal pan pat pay <em>pax</em>");
 }
+
+namespace {
+
+HighlightOptions escaping(std::size_t length = 160) {
+    return {.length = length, .escape_html = true};
+}
+
+std::string unescaped(std::string text) {
+    const std::pair<const char*, const char*> entities[] = {
+        {"&lt;", "<"}, {"&gt;", ">"}, {"&quot;", "\""}, {"&#39;", "'"}, {"&amp;", "&"}};
+    for (const auto& [entity, plain] : entities) {
+        for (std::size_t at = text.find(entity); at != std::string::npos; at = text.find(entity, at + 1)) {
+            text.replace(at, std::string_view(entity).size(), plain);
+        }
+    }
+    return text;
+}
+
+}
+
+TEST(highlight_escape_html_is_off_by_default) {
+    const std::string text = "a<b> alpha & \"beta\" 'c'";
+    CHECK_EQ(snippet_of(text, "alpha"), "a<b> <em>alpha</em> & \"beta\" 'c'");
+    CHECK_EQ(snippet_of(text, "alpha", {.escape_html = false}), snippet_of(text, "alpha"));
+    CHECK_EQ(HighlightOptions{}.escape_html, false);
+}
+
+TEST(highlight_escape_html_escapes_all_five_characters) {
+    CHECK_EQ(snippet_of("x & y < z > w \" v ' u", "nomatch", escaping()), "x &amp; y &lt; z &gt; w &quot; v &#39; u");
+    CHECK_EQ(snippet_of("&&<<>>\"\"''", "nomatch", escaping()), "&amp;&amp;&lt;&lt;&gt;&gt;&quot;&quot;&#39;&#39;");
+    CHECK_EQ(snippet_of("&amp;", "nomatch", escaping()), "&amp;amp;");
+}
+
+TEST(highlight_escape_html_escapes_text_around_a_match_and_keeps_the_markers_raw) {
+    CHECK_EQ(snippet_of("a<b> alpha & \"beta\"", "alpha", escaping()),
+             "a&lt;b&gt; <em>alpha</em> &amp; &quot;beta&quot;");
+    CHECK_EQ(snippet_of("<script>alpha</script>", "alpha", escaping()),
+             "&lt;script&gt;<em>alpha</em>&lt;/script&gt;");
+}
+
+TEST(highlight_escape_html_escapes_characters_inside_a_match) {
+    const Analyzer analyzer = make_identifier_analyzer({.keep_original = true, .split_letters_digits = true});
+    CHECK_EQ(snippet_with(analyzer, "see <alpha> now", "alpha ", escaping()), "see &lt;<em>alpha</em>&gt; now");
+    CHECK_EQ(snippet_with(analyzer, "x \"alpha\" y", "alpha ", escaping()), "x &quot;<em>alpha</em>&quot; y");
+}
+
+TEST(highlight_escape_html_does_not_escape_custom_markers) {
+    HighlightOptions options = escaping();
+    options.start_marker = "<mark class=\"hit\">";
+    options.end_marker = "</mark>";
+    CHECK_EQ(snippet_of("a & alpha", "alpha", options), "a &amp; <mark class=\"hit\">alpha</mark>");
+}
+
+TEST(highlight_escape_html_leaves_the_ellipsis_raw_and_counts_original_code_points) {
+    const std::string text = repeat("&<> ", 30) + "needle " + repeat("&<> ", 30);
+    HighlightOptions options = escaping(20);
+    options.start_marker = "[";
+    options.end_marker = "]";
+    options.ellipsis = "<...>";
+    const std::string cut = snippet_of(text, "needle ", options);
+
+    CHECK(cut.rfind("<...>", 0) == 0);
+    CHECK(cut.size() >= 5 && cut.compare(cut.size() - 5, 5, "<...>") == 0);
+    CHECK(cut.find("[needle]") != std::string::npos);
+    CHECK(cut.find("&amp;") != std::string::npos);
+    CHECK(cut.find("&lt;") != std::string::npos);
+
+    options.escape_html = false;
+    const std::string raw = snippet_of(text, "needle ", options);
+    CHECK(raw.find("&amp;") == std::string::npos);
+    CHECK_EQ(unescaped(cut.substr(5, cut.size() - 10)), raw.substr(5, raw.size() - 10));
+}
+
+TEST(highlight_escape_html_keeps_multi_byte_text_intact) {
+    const std::string text = E_ACUTE + "<" + SUN + "&" + EMOJI + ">" + SUN + " alpha " + EMOJI + "\"" + E_ACUTE;
+    const std::string expected = E_ACUTE + "&lt;" + SUN + "&amp;" + EMOJI + "&gt;" + SUN + " <em>alpha</em> " + EMOJI +
+                                 "&quot;" + E_ACUTE;
+    const std::string snippet = snippet_of(text, "alpha", escaping());
+    CHECK_EQ(snippet, expected);
+    CHECK(is_valid_utf8(snippet));
+}
+
+TEST(highlight_escape_html_cuts_multi_byte_text_on_original_code_points) {
+    const std::string text = repeat(SUN + "&", 20) + " alpha " + repeat(EMOJI + "<", 20);
+    const std::string snippet = snippet_of(text, "alpha", escaping(12));
+    CHECK(is_valid_utf8(snippet));
+    CHECK(snippet.find("<em>alpha</em>") != std::string::npos);
+    CHECK(snippet.find("&amp;") != std::string::npos);
+    CHECK(snippet.find("&lt;") != std::string::npos);
+    CHECK(snippet.rfind("...", 0) == 0);
+}

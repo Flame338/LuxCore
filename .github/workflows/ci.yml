@@ -38,3 +38,27 @@ jobs:
       - name: Record library size and build time
         if: matrix.compiler == 'g++' && matrix.mode == 'release'
         run: bash tools/stats.sh CXX=g++
+
+  wasm:
+    name: WebAssembly (Emscripten 4.0.0)
+    runs-on: ubuntu-latest
+    env:
+      WASM_FLAGS: -std=c++20 -DNDEBUG -fwasm-exceptions -Iinclude -Iapi -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=67108864 -sNODERAWFS=1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 4.0.0
+      - name: Build and run the example as WebAssembly
+        run: |
+          mkdir -p build/wasm
+          em++ -std=c++20 -DNDEBUG -fwasm-exceptions -Iapi -O3 -c examples/search.cpp -o build/wasm/search.o
+          em++ $WASM_FLAGS -O3 src/*.cpp build/wasm/search.o -o build/wasm/search.js
+          node build/wasm/search.js
+          echo "search.wasm: $(stat -c %s build/wasm/search.wasm) bytes" >> "$GITHUB_STEP_SUMMARY"
+      - name: Build and run the tests as WebAssembly
+        run: |
+          tests=$(grep -L -E 'std::(thread|async|jthread)|<thread>|<future>' tests/*.cpp)
+          echo "Excluded (start threads):" $(ls tests/*.cpp | grep -v -F -x -f <(echo "$tests"))
+          em++ $WASM_FLAGS -O1 $tests src/*.cpp -o build/wasm/tests.js
+          node build/wasm/tests.js

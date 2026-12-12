@@ -395,3 +395,17 @@ TEST(public_query_methods_are_safe_beside_a_writer) {
     CHECK_EQ(bad.load(), 0);
     CHECK_EQ(index.size(), static_cast<std::size_t>(203));
 }
+
+TEST(public_snippet_escape_html_escapes_the_stored_text_and_not_the_markers) {
+    luxcore::Index index;
+    index.add("log", "Log", "<img src=x onerror=\"alert('1')\"> alpha & beta");
+
+    const luxcore::SnippetOptions options{.escape_html = true};
+    const std::string expected =
+        "&lt;img src=x onerror=&quot;alert(&#39;1&#39;)&quot;&gt; <em>alpha</em> &amp; beta";
+    CHECK_EQ(index.snippet("log", "body", "alpha", options).value_or("-"), expected);
+    CHECK_EQ(index.snippet_query("log", "body", "alpha", options).value_or("-"), expected);
+    CHECK_EQ(index.snippet_text("<b>alpha</b>", "alpha", options), "&lt;b&gt;<em>alpha</em>&lt;/b&gt;");
+    CHECK_EQ(index.snippet("log", "body", "alpha").value_or("-"),
+             "<img src=x onerror=\"alert('1')\"> <em>alpha</em> & beta");
+}
