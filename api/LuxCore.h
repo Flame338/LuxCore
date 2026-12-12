@@ -48,6 +48,7 @@ struct SnippetOptions {
     std::string start_marker = "<em>";
     std::string end_marker = "</em>";
     std::string ellipsis = "...";
+    bool escape_html = false;
 };
 
 struct PrepareOptions {

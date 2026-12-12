@@ -193,6 +193,34 @@ std::vector<Span> merge_spans(const std::vector<Match>& matches, std::size_t win
     return spans;
 }
 
+void append_text(std::string& out, std::string_view text, bool escape_html) {
+    if (!escape_html) {
+        out += text;
+        return;
+    }
+    for (const char c : text) {
+        switch (c) {
+        case '&':
+            out += "&amp;";
+            break;
+        case '<':
+            out += "&lt;";
+            break;
+        case '>':
+            out += "&gt;";
+            break;
+        case '"':
+            out += "&quot;";
+            break;
+        case '\'':
+            out += "&#39;";
+            break;
+        default:
+            out += c;
+        }
+    }
+}
+
 std::string render(std::string_view text, const std::vector<Span>& spans, std::size_t window_begin,
                    std::size_t window_end, const HighlightOptions& options) {
     std::string out;
@@ -201,13 +229,13 @@ std::string render(std::string_view text, const std::vector<Span>& spans, std::s
     }
     std::size_t cursor = window_begin;
     for (const Span& span : spans) {
-        out += text.substr(cursor, span.start - cursor);
+        append_text(out, text.substr(cursor, span.start - cursor), options.escape_html);
         out += options.start_marker;
-        out += text.substr(span.start, span.end - span.start);
+        append_text(out, text.substr(span.start, span.end - span.start), options.escape_html);
         out += options.end_marker;
         cursor = span.end;
     }
-    out += text.substr(cursor, window_end - cursor);
+    append_text(out, text.substr(cursor, window_end - cursor), options.escape_html);
     if (window_end < text.size()) {
         out += options.ellipsis;
     }

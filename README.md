@@ -89,7 +89,7 @@ Everything public is in `api/LuxCore.h`. Each document has a string key, a title
 | `save(path)` | Writes the index to one file. |
 | `Index::load(path)` | Reads a saved file back into a new index. |
 
-`SnippetOptions` sets the snippet `length` in characters (default 160), the `start_marker` and `end_marker` (default `<em>` and `</em>`) and the `ellipsis` (default `...`).
+`SnippetOptions` sets the snippet `length` in characters (default 160), the `start_marker` and `end_marker` (default `<em>` and `</em>`) and the `ellipsis` (default `...`). Set `escape_html` (default `false`) when you insert a snippet into HTML: it escapes `&`, `<`, `>`, `"` and `'` in the document text, and leaves the markers and the ellipsis as you wrote them.
 
 An empty key throws `std::invalid_argument`. File errors throw `luxcore::IoError`, and a file that is not a valid index throws `luxcore::FormatError`. Both derive from `std::runtime_error`.
 

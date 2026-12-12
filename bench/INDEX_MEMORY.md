@@ -145,4 +145,4 @@ python tools\bench_summary.py run.json --memory
 python tools\diff_results.py before.json after.json
 ```
 
-`lux_index_debug_stats` returns the per-structure memory rows and phase clocks that the tables above come from.
+`lux_index_debug_stats` returns the per-structure memory rows and phase clocks that the tables above come from. The phase clocks read zero when the library is built with `-DLUX_NO_PHASE_CLOCKS`, which Emscripten builds do by default.

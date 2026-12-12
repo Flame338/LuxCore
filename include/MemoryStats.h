@@ -44,6 +44,13 @@ struct PhaseClock {
     std::atomic<std::uint64_t> calls = 0;
     std::atomic<std::uint64_t> nanos = 0;
 
+#if defined(__EMSCRIPTEN__) || defined(LUX_NO_PHASE_CLOCKS)
+    struct Scope {
+        ~Scope() {}
+    };
+
+    Scope time() { return {}; }
+#else
     struct Scope {
         PhaseClock& clock;
         std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
@@ -57,6 +64,7 @@ struct PhaseClock {
     };
 
     Scope time() { return Scope{*this}; }
+#endif
 };
 
 struct IndexClocks {

@@ -4,18 +4,25 @@
 #include "LuxCore.h"
 #include "Scoring.h"
 #include "Searcher.h"
+#include "../src/SaveFile.h"
 
 #include <atomic>
 #include <charconv>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <future>
 #include <iterator>
+#include <mutex>
 #include <optional>
 #include <random>
 #include <set>
+#include <shared_mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -497,6 +504,83 @@ TEST(threads_save_while_a_writer_adds_writes_a_loadable_snapshot) {
     CHECK_EQ(exceptions, 0);
     CHECK_EQ(save_errors.load(), 0);
     CHECK_EQ(bad_snapshots.load(), 0);
+}
+
+class StallingSink : public luxcore::detail::FileSink {
+private:
+    const std::function<void()>& stall;
+
+public:
+    StallingSink(const std::filesystem::path& file, const std::string& path, const std::function<void()>& stall)
+        : FileSink(file, path), stall(stall) {}
+
+    void write(std::string_view bytes) {
+        stall();
+        FileSink::write(bytes);
+    }
+};
+
+TEST(threads_a_writer_and_a_search_complete_while_save_is_writing_the_file) {
+    const auto bound = std::chrono::seconds(10);
+    Indexer indexer;
+    FairSharedMutex mutex;
+    indexer.add_document("first", make_text_document("alpha", "alpha bravo"));
+    indexer.add_document("second", make_text_document("charlie", "charlie delta"));
+    const std::filesystem::path file =
+        std::filesystem::temp_directory_path() / "luxcore_threads_save_unlocked_write.lux";
+    const std::string path = file.string();
+
+    std::promise<void> writing;
+    std::promise<void> release;
+    std::promise<void> added;
+    const std::shared_future<void> released = release.get_future().share();
+    std::atomic<bool> signalled{false};
+    std::atomic<int> save_errors{0};
+
+    const std::function<void()> stall = [&] {
+        if (!signalled.exchange(true)) {
+            writing.set_value();
+        }
+        released.wait_for(bound);
+    };
+
+    std::thread saver([&] {
+        try {
+            luxcore::detail::save_snapshot<StallingSink>(mutex, indexer, path, stall);
+        } catch (...) {
+            save_errors.fetch_add(1);
+        }
+    });
+
+    const bool saving = writing.get_future().wait_for(bound) == std::future_status::ready;
+    CHECK(saving);
+
+    std::size_t found = 0;
+    std::thread writer([&] {
+        {
+            std::unique_lock lock(mutex);
+            indexer.add_document("third", make_text_document("echo", "echo foxtrot"));
+        }
+        {
+            std::shared_lock lock(mutex);
+            const Searcher searcher(indexer, {.scoring = Scoring::bm25_with()});
+            found = searcher.search("foxtrot", 10).size();
+        }
+        added.set_value();
+    });
+    const bool writer_done = added.get_future().wait_for(std::chrono::seconds(3)) == std::future_status::ready;
+    CHECK(writer_done);
+
+    release.set_value();
+    writer.join();
+    saver.join();
+
+    CHECK_EQ(found, static_cast<std::size_t>(1));
+    CHECK_EQ(save_errors.load(), 0);
+    const luxcore::Index loaded = luxcore::Index::load(path);
+    CHECK_EQ(loaded.size(), static_cast<std::size_t>(2));
+    std::error_code ignored;
+    std::filesystem::remove(file, ignored);
 }
 
 TEST(threads_prepare_on_many_threads_while_one_commits_and_one_searches) {

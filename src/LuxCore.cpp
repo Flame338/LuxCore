@@ -10,17 +10,15 @@
 #include "MemoryStats.h"
 #include "Query.h"
 #include "QueryParser.h"
+#include "SaveFile.h"
 #include "Scoring.h"
 #include "Searcher.h"
 #include "Utf8.h"
 
 #include <algorithm>
-#include <atomic>
-#include <chrono>
 #include <climits>
 #include <cstdint>
 #include <filesystem>
-#include <fstream>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -41,7 +39,8 @@ std::size_t QueryError::offset() const {
 namespace {
 
 HighlightOptions highlight_options(const SnippetOptions& options) {
-    return {options.length, options.start_marker, options.end_marker, options.ellipsis};
+    return {options.length, options.start_marker, options.end_marker, options.ellipsis,
+            options.escape_html};
 }
 
 const std::string body_field = "body";
@@ -118,52 +117,6 @@ namespace {
 int clamp_to_int(std::size_t value) {
     return static_cast<int>(std::min<std::size_t>(value, INT_MAX));
 }
-
-std::uint64_t next_save_number() {
-    static std::atomic<std::uint64_t> counter = 0;
-    return counter.fetch_add(1, std::memory_order_relaxed);
-}
-
-class FileSink : public ByteSink {
-private:
-    std::ofstream out;
-    const std::string& path;
-
-    void check() {
-        if (!out) {
-            throw IoError("LuxCore: failed to write " + path);
-        }
-    }
-
-public:
-    FileSink(const std::filesystem::path& file, const std::string& path)
-        : out(file, std::ios::binary | std::ios::trunc), path(path) {
-        if (!out) {
-            throw IoError("LuxCore: cannot open " + path + " for writing");
-        }
-    }
-
-    void write(std::string_view bytes) override {
-        out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-        check();
-    }
-
-    void overwrite(std::uint64_t offset, std::string_view bytes) override {
-        out.seekp(static_cast<std::streamoff>(offset));
-        write(bytes);
-        out.seekp(0, std::ios::end);
-        check();
-    }
-
-    void close() {
-        out.close();
-        check();
-    }
-
-    void close_quietly() {
-        out.close();
-    }
-};
 
 }
 
@@ -315,33 +268,7 @@ std::optional<std::string> Index::snippet_query(const std::string& key, const st
 }
 
 void Index::save(const std::string& path) const {
-    const std::filesystem::path file = utf8::path(path);
-    std::filesystem::path temporary = file;
-    temporary += "." + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "-" +
-                 std::to_string(next_save_number()) + ".tmp";
-    std::error_code ignored;
-    {
-        FileSink sink(temporary, path);
-        try {
-            {
-                std::shared_lock lock(impl->mutex);
-                auto timed = index_clocks().serialize.time();
-                impl->indexer.serialize(sink);
-            }
-            auto timed = index_clocks().write.time();
-            sink.close();
-        } catch (...) {
-            sink.close_quietly();
-            std::filesystem::remove(temporary, ignored);
-            throw;
-        }
-    }
-    std::error_code renamed;
-    std::filesystem::rename(temporary, file, renamed);
-    if (renamed) {
-        std::filesystem::remove(temporary, ignored);
-        throw IoError("LuxCore: cannot replace " + path + ": " + renamed.message());
-    }
+    detail::save_snapshot(impl->mutex, impl->indexer, path);
 }
 
 Index Index::load(const std::string& path, IndexConfig config) {
