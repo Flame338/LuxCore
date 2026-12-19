@@ -28,6 +28,8 @@ The slowest keystrokes were the shortest ones. A prefix of two or three letters 
 
 I changed it to merge the sorted postings pairwise and to pick the top results without sorting everything. That took the p99 keystroke time from 2.0 ms to 1.1 ms. In the table, p50 is the median keystroke, and 95% and 99% of keystrokes finish within the p95 and p99 times.
 
+![Paired bars, before and after. Keystroke latency on 100,000 documents: p50 143 µs to 115 µs, p95 1,163 µs to 742 µs, p99 2,019 µs to 1,111 µs. Index memory for 30,662 files: 387 MB to 114 MB, 3.4 times less.](docs/portfolio/latency.svg)
+
 bench/RESULTS.md · 100,000 documents
 
 |     | before   | after    |
