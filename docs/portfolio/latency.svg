@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 336" width="420" height="336" role="img" aria-labelledby="t">
+  <title id="t">LuxCore keystroke latency and index memory, before and after</title>
+  <style>
+    .o { fill: none; stroke: #0f4d3a; stroke-width: 1; }
+    .f { fill: #0f4d3a; }
+    .x { fill: none; stroke: #0f4d3a; stroke-width: 1; }
+    .h { fill: #0f4d3a; font-family: Inter, system-ui, -apple-system, 'Segoe UI', sans-serif; font-size: 15px; }
+    .m { fill: #0f4d3a; font-family: 'JetBrains Mono', ui-monospace, Menlo, Consolas, monospace; font-size: 13px; }
+    .k { fill: #0f4d3a; font-family: 'JetBrains Mono', ui-monospace, Menlo, Consolas, monospace; font-size: 12px; }
+  </style>
+  <rect width="420" height="336" fill="#efede6"/>
+
+  <!-- legend -->
+  <rect class="o" x="0.5" y="4.5" width="15" height="11"/>
+  <text class="k" x="22" y="14">before</text>
+  <rect class="f" x="84" y="4" width="16" height="12"/>
+  <text class="k" x="106" y="14">after</text>
+
+  <!-- keystroke latency, 100,000 documents; scale 280 px = 2,019 µs -->
+  <text class="h" x="0" y="50">Keystroke latency, 100,000 documents</text>
+  <path class="x" d="M44.5 62V196"/>
+
+  <text class="m" x="0" y="85">p50</text>
+  <rect class="o" x="44.5" y="66.5" width="19.3" height="11"/>
+  <text class="k" x="70" y="77">143 µs</text>
+  <rect class="f" x="44" y="80" width="15.9" height="12"/>
+  <text class="k" x="66" y="91">115 µs</text>
+
+  <text class="m" x="0" y="131">p95</text>
+  <rect class="o" x="44.5" y="112.5" width="160.8" height="11"/>
+  <text class="k" x="212" y="123">1,163 µs</text>
+  <rect class="f" x="44" y="126" width="102.9" height="12"/>
+  <text class="k" x="153" y="137">742 µs</text>
+
+  <text class="m" x="0" y="177">p99</text>
+  <rect class="o" x="44.5" y="158.5" width="279.5" height="11"/>
+  <text class="k" x="331" y="169">2,019 µs</text>
+  <rect class="f" x="44" y="172" width="154.1" height="12"/>
+  <text class="k" x="205" y="183">1,111 µs</text>
+
+  <path class="x" d="M0 216.5H420"/>
+
+  <!-- index memory, 30,662 files; scale 280 px = 387 MB -->
+  <text class="h" x="0" y="250">Index memory, 30,662 files</text>
+  <path class="x" d="M44.5 262V296"/>
+  <text class="m" x="0" y="285">RAM</text>
+  <rect class="o" x="44.5" y="266.5" width="279.5" height="11"/>
+  <text class="k" x="331" y="277">387 MB</text>
+  <rect class="f" x="44" y="280" width="82.5" height="12"/>
+  <text class="k" x="133" y="291">114 MB · 3.4× less</text>
+
+  <text class="k" x="0" y="328" font-size="11">bench/RESULTS.md · bench/INDEX_MEMORY.md</text>
+</svg>
