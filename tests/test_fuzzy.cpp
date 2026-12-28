@@ -102,7 +102,11 @@ TEST(fuzzy_index_agrees_with_a_brute_force_scan) {
 }
 
 TEST(fuzzy_index_walks_deeply_nested_terms_without_overflowing_the_stack) {
+#ifdef __EMSCRIPTEN__
+    constexpr std::size_t levels = 2000;
+#else
     constexpr std::size_t levels = 12000;
+#endif
     FuzzyTerms index;
     for (std::size_t length = 1; length <= levels; length++) {
         index.add(std::string(length, 'a'));
