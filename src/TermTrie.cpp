@@ -328,12 +328,29 @@ std::uint32_t TermTrie::locate(std::string_view prefix, const TermDictionary& te
     return top;
 }
 
-void TermTrie::collect(std::uint32_t node, std::size_t byte_depth, std::size_t depth, const PendingBytes& pending,
-                       FuzzySearch& search) const {
-    for (std::uint32_t child = nodes[node].first_child; child != none; child = nodes[child].next_sibling) {
-        const Node& entry = nodes[child];
-        std::size_t reached = depth;
-        PendingBytes bytes = pending;
+void TermTrie::collect(FuzzySearch& search) const {
+    struct Level {
+        std::uint32_t child;
+        PendingBytes pending;
+        std::size_t byte_depth;
+        std::size_t depth;
+    };
+
+    std::vector<Level> waiting;
+    Level level{nodes[0].first_child, PendingBytes{}, 0, 0};
+    for (;;) {
+        if (level.child == none) {
+            if (waiting.empty()) {
+                return;
+            }
+            level = waiting.back();
+            waiting.pop_back();
+        }
+
+        const Node& entry = nodes[level.child];
+        level.child = entry.next_sibling;
+        std::size_t reached = level.depth;
+        PendingBytes bytes = level.pending;
         bool alive = true;
         const auto advance = [&](char32_t code_point) {
             if (alive) {
@@ -344,7 +361,7 @@ void TermTrie::collect(std::uint32_t node, std::size_t byte_depth, std::size_t d
 
         bytes.feed(static_cast<char>(entry.first_byte()), advance);
         if (alive && entry.length() > 1) {
-            const std::string_view label = label_of(entry, byte_depth, search.terms);
+            const std::string_view label = label_of(entry, level.byte_depth, search.terms);
             for (std::size_t i = 1; alive && i < label.size(); i++) {
                 bytes.feed(label[i], advance);
             }
@@ -367,7 +384,10 @@ void TermTrie::collect(std::uint32_t node, std::size_t byte_depth, std::size_t d
             }
         }
         if (entry.first_child != none) {
-            collect(child, byte_depth + entry.length(), reached, bytes, search);
+            if (level.child != none) {
+                waiting.push_back(level);
+            }
+            level = {entry.first_child, bytes, level.byte_depth + entry.length(), reached};
         }
     }
 }
@@ -378,7 +398,7 @@ std::vector<FuzzyMatch> TermTrie::candidates(std::string_view term, std::size_t 
     if (nodes[0].is_terminal()) {
         search.offer(nodes[0].term_id(), 0);
     }
-    collect(0, 0, 0, PendingBytes{}, search);
+    collect(search);
 
     std::vector<FuzzyMatch> matches;
     matches.reserve(search.found.size());

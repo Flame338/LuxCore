@@ -138,6 +138,26 @@ TEST(parser_rejects_absurd_nesting_instead_of_overflowing_the_stack) {
     CHECK_EQ(fixture.parse(fine), "fox");
 }
 
+TEST(parser_keeps_the_last_field_of_a_chain) {
+    ParserFixture fixture;
+    CHECK_EQ(fixture.parse("title:body:fox"), "body:fox");
+    CHECK_EQ(fixture.parse("title:body:(fox bear)"), "(body:fox body:bear)");
+    CHECK_EQ(fixture.parse("title:body:fox bear"), "(body:fox bear)");
+    CHECK_EQ(fixture.parse("title:body:"), "error@11: expected a term after 'body:'");
+    CHECK_EQ(fixture.parse("title:body: fox"), "error@11: expected a term after 'body:'");
+    CHECK_EQ(fixture.parse("title:body:-fox"), "error@11: expected a term after 'body:'");
+}
+
+TEST(parser_reads_a_long_field_chain_without_overflowing_the_stack) {
+    ParserFixture fixture;
+    std::string chain;
+    for (int i = 0; i < 100'000; i++) {
+        chain += "a:";
+    }
+    CHECK_EQ(fixture.parse(chain + "fox"), "a:fox");
+    CHECK_EQ(fixture.parse(chain), "error@200000: expected a term after 'a:'");
+}
+
 TEST(parsed_queries_search_an_index_end_to_end) {
     Indexer indexer("stopwords.txt");
     indexer.add_document("a", make_text_document("Brown fox", "the quick brown fox jumps over the lazy dog"));

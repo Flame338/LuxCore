@@ -56,7 +56,8 @@ std::size_t edit_distance(std::string_view a, std::string_view b, std::size_t ma
 }
 
 std::size_t fuzzy_max_distance(std::size_t code_point_count) {
-    if (code_point_count <= 2) {
+    constexpr std::size_t longest_fuzzy_word = 255;
+    if (code_point_count <= 2 || code_point_count > longest_fuzzy_word) {
         return 0;
     }
     if (code_point_count <= 5) {
