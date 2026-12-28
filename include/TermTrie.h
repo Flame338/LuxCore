@@ -59,8 +59,7 @@ class TermTrie {
         void replace_child(std::uint32_t parent, std::uint32_t child, std::uint32_t replacement);
         void merge_into_only_child(std::uint32_t parent, std::uint32_t node);
         std::string_view label_of(const Node& node, std::size_t depth, const TermDictionary& terms) const;
-        void collect(std::uint32_t node, std::size_t byte_depth, std::size_t depth, const PendingBytes& pending,
-                     FuzzySearch& search) const;
+        void collect(FuzzySearch& search) const;
 
         // Ids waiting for a visit. A leaf chain is walked without touching it, so it stays small.
         struct PendingNodes {

@@ -68,6 +68,24 @@ TEST(fuzzy_search_tolerates_a_typo_in_a_utf8_word) {
     CHECK_EQ(keys_of(searcher, "cafw menu "), "[cafe]");
 }
 
+TEST(fuzzy_search_matches_words_over_255_code_points_only_exactly) {
+    const std::string longest_stem = [] {
+        std::string text;
+        for (int i = 0; i < 254; i++) {
+            text += "\xD0\xB6";
+        }
+        return text;
+    }();
+    Indexer indexer("stopwords.txt");
+    indexer.add_document("limit", make_text_document("Longest fuzzy word", longest_stem + "a"));
+    indexer.add_document("over", make_text_document("Too long", std::string(255, 'b') + "a"));
+    const Searcher searcher = fuzzy_searcher(indexer);
+
+    CHECK_EQ(keys_of(searcher, longest_stem + "x "), "[limit]");
+    CHECK_EQ(keys_of(searcher, std::string(255, 'b') + "x "), "");
+    CHECK_EQ(keys_of(searcher, std::string(255, 'b') + "a "), "[over]");
+}
+
 TEST(fuzzy_search_ranks_an_exact_match_above_a_near_match) {
     Indexer indexer("stopwords.txt");
     indexer.add_document("typo", make_text_document("Serch notes", "serch serch serch serch serch"));

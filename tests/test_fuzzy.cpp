@@ -71,6 +71,12 @@ TEST(fuzzy_max_distance_grows_with_term_length) {
     CHECK_EQ(fuzzy_max_distance(20), static_cast<std::size_t>(2));
 }
 
+TEST(fuzzy_max_distance_is_zero_for_words_over_255_code_points) {
+    CHECK_EQ(fuzzy_max_distance(255), static_cast<std::size_t>(2));
+    CHECK_EQ(fuzzy_max_distance(256), static_cast<std::size_t>(0));
+    CHECK_EQ(fuzzy_max_distance(100'000), static_cast<std::size_t>(0));
+}
+
 TEST(fuzzy_score_factor_ranks_closer_matches_higher) {
     CHECK_EQ(fuzzy_score_factor(0), 1.0);
     CHECK(fuzzy_score_factor(0) > fuzzy_score_factor(1));
@@ -93,4 +99,18 @@ TEST(fuzzy_index_agrees_with_a_brute_force_scan) {
                      describe(brute_force(terms, query, max_distance)));
         }
     }
+}
+
+TEST(fuzzy_index_walks_deeply_nested_terms_without_overflowing_the_stack) {
+    constexpr std::size_t levels = 12000;
+    FuzzyTerms index;
+    for (std::size_t length = 1; length <= levels; length++) {
+        index.add(std::string(length, 'a'));
+    }
+
+    const std::vector<FuzzyMatch> matches = index.candidates("a", levels);
+    CHECK_EQ(matches.size(), levels);
+    CHECK_EQ(matches.front().distance, static_cast<std::size_t>(0));
+    CHECK_EQ(matches.back().term.size(), levels);
+    CHECK_EQ(matches.back().distance, levels - 1);
 }
