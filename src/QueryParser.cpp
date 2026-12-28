@@ -156,20 +156,20 @@ private:
         return boolean;
     }
 
-    std::unique_ptr<Query> parse_primary(const std::optional<std::string>& field) {
-        const Lexed token = next();
-        switch (token.kind) {
-            case Lexeme::Field: {
-                if (peek().offset != token.end || peek().kind == Lexeme::End) {
-                    fail("expected a term after '" + token.text + ":'", token.end);
-                }
-                const Lexeme following = peek().kind;
-                if (following != Lexeme::Word && following != Lexeme::Phrase && following != Lexeme::LeftParen &&
-                    following != Lexeme::Field) {
-                    fail("expected a term after '" + token.text + ":'", token.end);
-                }
-                return parse_primary(token.text);
+    std::unique_ptr<Query> parse_primary(const std::optional<std::string>& outer_field) {
+        std::optional<std::string> field = outer_field;
+        Lexed token = next();
+        while (token.kind == Lexeme::Field) {
+            const Lexeme following = peek().kind;
+            const bool has_operand = following == Lexeme::Word || following == Lexeme::Phrase ||
+                                     following == Lexeme::LeftParen || following == Lexeme::Field;
+            if (peek().offset != token.end || !has_operand) {
+                fail("expected a term after '" + token.text + ":'", token.end);
             }
+            field = std::move(token.text);
+            token = next();
+        }
+        switch (token.kind) {
             case Lexeme::LeftParen: {
                 if (++depth > max_depth) {
                     fail("query is nested too deeply", token.offset);
