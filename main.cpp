@@ -47,8 +47,7 @@ void index_samples(Indexer& indexer) {
 }
 
 std::string title_of(const Indexer& indexer, int doc_id) {
-    const Field* title = indexer.get_document(doc_id).find("title");
-    return title == nullptr ? std::string() : title->value;
+    return std::string(indexer.stored_value(doc_id, "title").value_or(""));
 }
 
 constexpr std::string_view type_command = ":type ";
