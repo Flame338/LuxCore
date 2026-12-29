@@ -166,6 +166,24 @@ void add_runs_for_id(const Scope& scope, TermId id, bool exact, std::vector<List
 
 }
 
+void destroy_reader_pool(ReaderShardPool* pool) noexcept {
+    delete pool;
+}
+
+ReaderShardPool& reader_shards_of(const InvertedIndex& index) {
+    std::atomic<ReaderShardPool*>& slot = index.reader_pool_slot();
+    ReaderShardPool* pool = slot.load(std::memory_order_acquire);
+    if (pool != nullptr) {
+        return *pool;
+    }
+    auto created = std::make_unique<ReaderShardPool>();
+    ReaderShardPool* expected = nullptr;
+    if (slot.compare_exchange_strong(expected, created.get(), std::memory_order_release, std::memory_order_acquire)) {
+        return *created.release();
+    }
+    return *expected;
+}
+
 FieldNorm make_field_norm(const Scope& scope, const Scoring& scoring, std::uint32_t field_id) {
     const double boost = scope.boosts.get(scope.index.field_name_of_id(field_id));
     if (scoring.scorer == Scorer::Bm25) {
