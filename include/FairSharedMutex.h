@@ -84,11 +84,12 @@ private:
 
     static std::size_t thread_shard() noexcept {
         static std::atomic<std::uint64_t> next_id{1};
-        thread_local const std::size_t shard = [] {
+        thread_local std::size_t slot = 0;
+        if (slot == 0) {
             const std::uint64_t id = next_id.fetch_add(1, std::memory_order_relaxed);
-            return static_cast<std::size_t>(((id * 0x9E3779B97F4A7C15ULL) >> 32) % shard_count);
-        }();
-        return shard;
+            slot = static_cast<std::size_t>(((id * 0x9E3779B97F4A7C15ULL) >> 32) % shard_count) + 1;
+        }
+        return slot - 1;
     }
 
     void leave_read(std::size_t shard) {

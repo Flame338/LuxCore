@@ -30,15 +30,6 @@ std::vector<std::string> kept_completions(const Scope& scope, const std::string&
     return kept;
 }
 
-struct CachedCandidates {
-    std::uint64_t state = 0;
-    std::size_t max_distance = 0;
-    std::string term;
-    std::vector<FuzzyMatch> matches;
-};
-
-constexpr std::size_t candidate_cache_slots = 16;
-
 std::vector<FuzzyMatch> rank_fuzzy_candidates(const InvertedIndex& index, const std::string& term,
                                               std::size_t max_distance);
 
@@ -48,18 +39,18 @@ std::vector<FuzzyMatch> fuzzy_candidates(const InvertedIndex& index, const std::
         return {};
     }
 
-    thread_local std::array<CachedCandidates, candidate_cache_slots> cache;
-    thread_local std::size_t next_slot = 0;
+    auto shard = reader_shards_of(index).acquire();
+    FuzzyMatchCache& cache = shard->match_cache;
     const std::uint64_t state = index.state();
-    for (const CachedCandidates& entry : cache) {
+    for (const FuzzyMatchCache::Entry& entry : cache.entries) {
         if (entry.state == state && entry.max_distance == max_distance && entry.term == term) {
             return entry.matches;
         }
     }
 
     std::vector<FuzzyMatch> matches = rank_fuzzy_candidates(index, term, max_distance);
-    cache[next_slot] = {state, max_distance, term, matches};
-    next_slot = (next_slot + 1) % candidate_cache_slots;
+    cache.entries[cache.next_slot] = {state, max_distance, term, matches};
+    cache.next_slot = (cache.next_slot + 1) % FuzzyMatchCache::slot_count;
     return matches;
 }
 

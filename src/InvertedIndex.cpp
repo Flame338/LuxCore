@@ -11,6 +11,41 @@ std::uint64_t InvertedIndex::StateStamp::next() {
     return counter.fetch_add(1, std::memory_order_relaxed);
 }
 
+InvertedIndex::~InvertedIndex() {
+    destroy_reader_pool(reader_pool.load(std::memory_order_relaxed));
+}
+
+InvertedIndex::InvertedIndex(InvertedIndex&& other) noexcept
+    : positions(other.positions), terms(std::move(other.terms)), lists(std::move(other.lists)),
+      stamp(std::move(other.stamp)), fields(std::move(other.fields)), free_fields(std::move(other.free_fields)),
+      name_order(std::move(other.name_order)), doc_list_bytes(std::move(other.doc_list_bytes)),
+      doc_list_spans(std::move(other.doc_list_spans)), doc_list_dead(other.doc_list_dead),
+      scratch_lists(std::move(other.scratch_lists)), scratch_terms(std::move(other.scratch_terms)),
+      touched_fields(std::move(other.touched_fields)), total_documents(other.total_documents),
+      reader_pool(other.reader_pool.exchange(nullptr, std::memory_order_relaxed)) {}
+
+InvertedIndex& InvertedIndex::operator=(InvertedIndex&& other) noexcept {
+    if (this != &other) {
+        destroy_reader_pool(reader_pool.exchange(nullptr, std::memory_order_relaxed));
+        positions = other.positions;
+        terms = std::move(other.terms);
+        lists = std::move(other.lists);
+        stamp = std::move(other.stamp);
+        fields = std::move(other.fields);
+        free_fields = std::move(other.free_fields);
+        name_order = std::move(other.name_order);
+        doc_list_bytes = std::move(other.doc_list_bytes);
+        doc_list_spans = std::move(other.doc_list_spans);
+        doc_list_dead = other.doc_list_dead;
+        scratch_lists = std::move(other.scratch_lists);
+        scratch_terms = std::move(other.scratch_terms);
+        touched_fields = std::move(other.touched_fields);
+        total_documents = other.total_documents;
+        reader_pool.store(other.reader_pool.exchange(nullptr, std::memory_order_relaxed), std::memory_order_relaxed);
+    }
+    return *this;
+}
+
 std::size_t InvertedIndex::name_rank(std::string_view name) const {
     std::size_t low = 0;
     std::size_t high = name_order.size();
