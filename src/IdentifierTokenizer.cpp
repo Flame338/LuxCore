@@ -4,10 +4,11 @@
 #include "Utf8.h"
 
 #include <cstddef>
+#include <cstdint>
 
 namespace {
 
-enum class Kind { upper, lower, digit, apostrophe };
+enum class Kind : std::uint8_t { lower = 0, upper = 1, digit = 2, apostrophe = 3 };
 
 struct KindRange {
     char32_t first;
@@ -62,17 +63,26 @@ constexpr KindRange kind_ranges[] = {
 
 static_assert(code_point_ranges::is_well_formed(kind_ranges));
 
+constexpr std::uint8_t ascii_kind_lut[128] = {
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 0, 0, 0, 0, 0, 0,
+    0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+};
+
 constexpr char32_t curly_apostrophe = 0x2019;
+
+inline Kind ascii_kind(unsigned char byte) {
+    return static_cast<Kind>(ascii_kind_lut[byte]);
+}
 
 Kind kind_of(char32_t code_point) {
     if (code_point < 0x80) {
-        if (code_point >= U'A' && code_point <= U'Z') {
-            return Kind::upper;
-        }
-        if (code_point >= U'0' && code_point <= U'9') {
-            return Kind::digit;
-        }
-        return code_point == U'\'' ? Kind::apostrophe : Kind::lower;
+        return ascii_kind(static_cast<unsigned char>(code_point));
     }
     if (code_point == curly_apostrophe) {
         return Kind::apostrophe;
@@ -84,24 +94,13 @@ Kind kind_of(char32_t code_point) {
     return (code_point - range->first) % 2 == 0 ? range->even : range->odd;
 }
 
-struct Unit {
-    std::size_t offset;
-    Kind kind;
-};
-
-std::vector<Unit> classify_units(const std::string& token) {
-    std::vector<Unit> units;
-    for (std::size_t i = 0; i < token.size();) {
-        const utf8::Decoded current = utf8::decode(token, i);
-        units.push_back({i, kind_of(current.code_point)});
-        i += current.length;
-    }
-    return units;
+inline Kind next_kind_at(std::string_view word, std::size_t at) {
+    const unsigned char lead = static_cast<unsigned char>(word[at]);
+    return lead < 0x80 ? ascii_kind(lead) : kind_of(utf8::decode(word, at).code_point);
 }
 
-bool splits_before(const std::vector<Unit>& units, std::size_t i, const IdentifierOptions& options) {
-    const Kind previous = units[i - 1].kind;
-    const Kind current = units[i].kind;
+bool splits_between(Kind previous, Kind current, std::string_view word, std::size_t next,
+                    const IdentifierOptions& options) {
     if (previous == Kind::apostrophe || current == Kind::apostrophe) {
         return false;
     }
@@ -114,28 +113,46 @@ bool splits_before(const std::vector<Unit>& units, std::size_t i, const Identifi
     if (previous == Kind::lower) {
         return true;
     }
-    const bool lower_follows = i + 1 < units.size() && units[i + 1].kind == Kind::lower;
+    const bool lower_follows = next < word.size() && next_kind_at(word, next) == Kind::lower;
     return lower_follows && (previous == Kind::upper || previous == Kind::digit);
 }
 
-struct Span {
-    std::size_t start;
-    std::size_t end;
-};
+}
 
-std::vector<Span> split_words(const std::string& token, const IdentifierOptions& options) {
-    const std::vector<Unit> units = classify_units(token);
+namespace identifier_detail {
 
-    std::vector<Span> words;
-    std::size_t start = 0;
-    for (std::size_t i = 1; i < units.size(); i++) {
-        if (splits_before(units, i, options)) {
-            words.push_back({start, units[i].offset});
-            start = units[i].offset;
+std::size_t next_identifier_split(std::string_view word, std::size_t start, const IdentifierOptions& options) {
+    const unsigned char first_lead = static_cast<unsigned char>(word[start]);
+    Kind previous;
+    std::size_t at;
+    if (first_lead < 0x80) {
+        previous = ascii_kind(first_lead);
+        at = start + 1;
+    } else {
+        const utf8::Decoded first = utf8::decode(word, start);
+        previous = kind_of(first.code_point);
+        at = start + first.length;
+    }
+    while (at < word.size()) {
+        const unsigned char lead = static_cast<unsigned char>(word[at]);
+        if (lead < 0x80) {
+            const Kind kind = ascii_kind(lead);
+            if (splits_between(previous, kind, word, at + 1, options)) {
+                break;
+            }
+            previous = kind;
+            at++;
+        } else {
+            const utf8::Decoded current = utf8::decode(word, at);
+            const Kind kind = kind_of(current.code_point);
+            if (splits_between(previous, kind, word, at + current.length, options)) {
+                break;
+            }
+            previous = kind;
+            at += current.length;
         }
     }
-    words.push_back({start, token.size()});
-    return words;
+    return at;
 }
 
 }
@@ -144,19 +161,9 @@ IdentifierTokenizer::IdentifierTokenizer(IdentifierOptions options) : options(op
 
 std::vector<Token> IdentifierTokenizer::tokenize_tokens(std::string_view text) const {
     std::vector<Token> tokens;
-    std::size_t position = 0;
-    for (const Token& token : base.tokenize_tokens(text)) {
-        const std::vector<Span> words = split_words(token.term, options);
-        if (words.size() > 1 && options.keep_original) {
-            tokens.push_back({token.term, position, token.start_offset, token.end_offset});
-        }
-        for (std::size_t i = 0; i < words.size(); i++) {
-            tokens.push_back({token.term.substr(words[i].start, words[i].end - words[i].start),
-                              position + i, token.start_offset + words[i].start,
-                              token.start_offset + words[i].end});
-        }
-        position += words.size();
-    }
+    each_identifier_word(text, options, [&](std::size_t position, std::size_t start, std::size_t end) {
+        tokens.push_back({std::string(text.substr(start, end - start)), position, start, end});
+    });
     return tokens;
 }
 

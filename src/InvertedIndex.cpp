@@ -11,12 +11,27 @@ std::uint64_t InvertedIndex::StateStamp::next() {
     return counter.fetch_add(1, std::memory_order_relaxed);
 }
 
+std::size_t InvertedIndex::name_rank(std::string_view name) const {
+    std::size_t low = 0;
+    std::size_t high = name_order.size();
+    while (low < high) {
+        const std::size_t middle = low + (high - low) / 2;
+        if (fields[name_order[middle]].name < name) {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    return low;
+}
+
 std::optional<std::uint32_t> InvertedIndex::field_id(std::string_view name) const {
-    const auto found = field_ids.find(name);
-    if (found == field_ids.end()) {
+    const std::size_t rank = name_rank(name);
+    if (rank == name_order.size()) {
         return std::nullopt;
     }
-    return found->second;
+    const std::uint32_t id = name_order[rank];
+    return fields[id].name == name ? std::optional<std::uint32_t>(id) : std::nullopt;
 }
 
 std::uint32_t InvertedIndex::field_for(std::string_view name) {
@@ -31,13 +46,15 @@ std::uint32_t InvertedIndex::field_for(std::string_view name) {
         id = free_fields.back();
         free_fields.pop_back();
     }
+    const std::size_t rank = name_rank(name);
     fields[id].name = std::string(name);
-    field_ids.emplace(fields[id].name, id);
+    name_order.insert(name_order.begin() + static_cast<std::ptrdiff_t>(rank), id);
     return id;
 }
 
 void InvertedIndex::retire_field(std::uint32_t field) {
-    field_ids.erase(fields[field].name);
+    const std::size_t rank = name_rank(fields[field].name);
+    name_order.erase(name_order.begin() + static_cast<std::ptrdiff_t>(rank));
     fields[field] = FieldIndex{};
     free_fields.push_back(field);
 }
@@ -89,7 +106,11 @@ ListId InvertedIndex::find_list(std::string_view field, std::string_view term) c
 
 // A term counts a document once, however many of its fields hold the term.
 bool InvertedIndex::in_another_list(TermId term, ListId list, int doc_id) const {
-    for (ListId other = terms.first_list(term); other != PostingStore::none; other = lists.next_of(other)) {
+    const ListId first = terms.first_list(term);
+    if (lists.next_of(list) == PostingStore::none && first == list) {
+        return false;
+    }
+    for (ListId other = first; other != PostingStore::none; other = lists.next_of(other)) {
         if (other != list && lists.postings(other).contains(doc_id)) {
             return true;
         }
@@ -97,23 +118,47 @@ bool InvertedIndex::in_another_list(TermId term, ListId list, int doc_id) const 
     return false;
 }
 
+void InvertedIndex::compact_doc_lists() {
+    const std::size_t kept = doc_list_bytes.size() - doc_list_dead;
+    std::vector<char> packed;
+    packed.reserve(kept + kept / 8);
+    for (DocListSpan& span : doc_list_spans) {
+        if (span.offset == no_doc_list || span.len == 0) {
+            continue;
+        }
+        const std::size_t moved = packed.size();
+        packed.insert(packed.end(), doc_list_bytes.data() + span.offset,
+                      doc_list_bytes.data() + span.offset + span.len);
+        span.offset = moved;
+    }
+    doc_list_bytes.swap(packed);
+    doc_list_dead = 0;
+}
+
 void InvertedIndex::remember_lists(int doc_id) {
     std::ranges::sort(scratch_lists);
-    std::string encoded;
-    encoded.reserve(scratch_lists.size() * 2);
+    const std::size_t slot = static_cast<std::size_t>(doc_id);
+    if (slot >= doc_list_spans.size()) {
+        if (slot >= doc_list_spans.capacity()) {
+            doc_list_spans.reserve(std::max(slot + 1, doc_list_spans.capacity() + doc_list_spans.capacity() / 4));
+        }
+        doc_list_spans.resize(slot + 1);
+    }
+    if (scratch_lists.empty()) {
+        doc_list_spans[slot] = DocListSpan{0, 0};
+        return;
+    }
+    const std::uint64_t offset = doc_list_bytes.size();
     ListId previous = 0;
     for (const ListId list : scratch_lists) {
-        append_list_gap(encoded, list - previous);
+        append_list_gap(doc_list_bytes, list - previous);
         previous = list;
     }
-    const std::size_t slot = static_cast<std::size_t>(doc_id);
-    if (slot >= doc_lists.size()) {
-        if (slot >= doc_lists.capacity()) {
-            doc_lists.reserve(std::max(slot + 1, doc_lists.capacity() + doc_lists.capacity() / 4));
-        }
-        doc_lists.resize(slot + 1);
+    const std::size_t length = doc_list_bytes.size() - static_cast<std::size_t>(offset);
+    if (length > UINT32_MAX) {
+        throw std::length_error("LuxCore: one document holds more than 4 GB of posting list ids");
     }
-    doc_lists[slot].emplace(encoded.data(), encoded.size());
+    doc_list_spans[slot] = DocListSpan{offset, static_cast<std::uint32_t>(length)};
 }
 
 void InvertedIndex::add_document(int doc_id, const DocumentTerms& document) {
@@ -222,18 +267,23 @@ void InvertedIndex::add_document(int doc_id, const FieldTermPositions& field_ter
 
 void InvertedIndex::remove_document(int doc_id) {
     const std::size_t slot = static_cast<std::size_t>(doc_id);
-    if (doc_id < 0 || slot >= doc_lists.size() || !doc_lists[slot]) {
+    if (doc_id < 0 || slot >= doc_list_spans.size() || doc_list_spans[slot].offset == no_doc_list) {
         return;
     }
     stamp.touch();
 
-    decode_list_gaps(*doc_lists[slot], scratch_lists);
-    std::vector<std::uint32_t> touched;
+    const DocListSpan span = doc_list_spans[slot];
+    if (span.len > 0) {
+        decode_list_gaps(std::string_view(doc_list_bytes.data() + span.offset, span.len), scratch_lists);
+    } else {
+        scratch_lists.clear();
+    }
+    touched_fields.clear();
     for (const ListId list : scratch_lists) {
         const TermId term = lists.term_of(list);
         const std::uint32_t field = lists.field_of(list);
-        if (std::ranges::find(touched, field) == touched.end()) {
-            touched.push_back(field);
+        if (std::ranges::find(touched_fields, field) == touched_fields.end()) {
+            touched_fields.push_back(field);
         }
 
         lists.erase(list, doc_id);
@@ -246,7 +296,7 @@ void InvertedIndex::remove_document(int doc_id) {
         }
     }
 
-    for (const std::uint32_t field : touched) {
+    for (const std::uint32_t field : touched_fields) {
         FieldIndex& field_index = fields[field];
         if (slot < field_index.lengths.size()) {
             field_index.total_length -= field_index.lengths[slot];
@@ -256,8 +306,27 @@ void InvertedIndex::remove_document(int doc_id) {
             retire_field(field);
         }
     }
-    doc_lists[slot].reset();
+    doc_list_spans[slot] = DocListSpan{};
+    doc_list_dead += span.len;
+    if (doc_list_dead >= min_dead_doc_list_bytes && doc_list_dead * 2 >= doc_list_bytes.size()) {
+        compact_doc_lists();
+    }
     total_documents--;
+}
+
+void InvertedIndex::field_lists_for_id_into(TermId id, std::vector<ListId>& out) const {
+    out.clear();
+    for (ListId list = terms.first_list(id); list != PostingStore::none; list = lists.next_of(list)) {
+        out.push_back(list);
+    }
+    const std::size_t count = out.size();
+    if (count == 2) {
+        if (field_name_of(out[0]) > field_name_of(out[1])) {
+            std::swap(out[0], out[1]);
+        }
+    } else if (count > 2) {
+        std::ranges::sort(out, [&](ListId a, ListId b) { return field_name_of(a) < field_name_of(b); });
+    }
 }
 
 std::size_t InvertedIndex::get_document_frequency(std::string_view term) const {
@@ -283,9 +352,9 @@ std::optional<PostingList> InvertedIndex::get_posting_list(std::string_view fiel
 
 std::vector<std::string_view> InvertedIndex::field_names() const {
     std::vector<std::string_view> names;
-    names.reserve(field_ids.size());
-    for (const auto& entry : field_ids) {
-        names.push_back(entry.first);
+    names.reserve(name_order.size());
+    for (const std::uint32_t id : name_order) {
+        names.push_back(fields[id].name);
     }
     return names;
 }
@@ -378,11 +447,7 @@ void InvertedIndex::memory_stats(MemoryStats& out) const {
 
     MemoryRow doc_row{"index.doc_lists"};
     doc_row.items = static_cast<std::size_t>(total_documents);
-    doc_row.vector(doc_lists);
-    for (const std::optional<std::string>& encoded : doc_lists) {
-        if (encoded) {
-            doc_row.string(*encoded);
-        }
-    }
+    doc_row.vector(doc_list_spans);
+    doc_row.allocation(doc_list_bytes.capacity(), doc_list_bytes.size() - doc_list_dead);
     out.push_back(doc_row);
 }

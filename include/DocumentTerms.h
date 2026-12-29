@@ -45,12 +45,14 @@ class DocumentTermsBuilder {
 
         DocumentTerms result;
         std::vector<Table> tables;
+        std::vector<std::uint32_t> cursor;
 
         std::uint32_t intern(std::size_t field, std::string_view term);
 
     public:
         explicit DocumentTermsBuilder(bool positioned) { result.positioned = positioned; }
 
+        void reset();
         std::size_t field(std::string_view name);
         void add(std::size_t field, std::string_view term, std::uint32_t position);
         void add_count(std::size_t field, std::string_view term, std::uint32_t frequency);

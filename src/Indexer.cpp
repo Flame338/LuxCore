@@ -6,8 +6,8 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
-#include <unordered_map>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -21,10 +21,54 @@ Positions positions_of(IndexOptions options) {
     return options.positions ? Positions::On : Positions::Off;
 }
 
+template <typename BaseEntry>
+std::size_t base_slot(std::vector<BaseEntry>& bases, std::string_view name) {
+    for (std::size_t i = 0; i < bases.size(); i++) {
+        if (bases[i].name == name) {
+            return i;
+        }
+    }
+    bases.push_back({std::string(name), 0});
+    return bases.size() - 1;
+}
+
+template <typename BaseEntry>
+void prepare_field_into(const Analyzer& analyzer, DocumentTermsBuilder& builder, std::string& term_buf,
+                        std::vector<BaseEntry>& bases, Document& stored, std::string_view name, std::string_view value,
+                        FieldOptions options) {
+    if (options.indexed) {
+        const std::size_t at = base_slot(bases, name);
+        const std::uint32_t base = bases[at].next;
+        if (options.analyzed) {
+            std::uint32_t end = base;
+            std::size_t slot = 0;
+            bool started = false;
+            analyzer.each_term(value, term_buf,
+                               [&](std::string_view word, std::size_t position, std::size_t, std::size_t) {
+                                   if (!started) {
+                                       slot = builder.field(name);
+                                       started = true;
+                                   }
+                                   const std::uint32_t pos = base + static_cast<std::uint32_t>(position);
+                                   builder.add(slot, word, pos);
+                                   end = pos + 2;
+                               });
+            bases[at].next = end;
+        } else if (!value.empty()) {
+            builder.add(builder.field(name), value, base);
+            bases[at].next = base + 2;
+        }
+    }
+    if (options.stored) {
+        stored.add({std::string(name), std::string(value), options});
+    }
+}
+
 }
 
 Indexer::Indexer(const std::string& stop_words_path, IndexOptions options)
-    : analyzer(make_standard_analyzer(stop_words_path)), inverted_index(positions_of(options)) {}
+    : analyzer(make_standard_analyzer(stop_words_path)), inverted_index(positions_of(options)),
+      scratch_builder(options.positions) {}
 
 IndexClocks& index_clocks() {
     static IndexClocks clocks;
@@ -35,30 +79,11 @@ PreparedDocument Indexer::prepare(std::span<const FieldText> fields) const {
     auto timed = index_clocks().analyze.time();
     PreparedDocument prepared;
     DocumentTermsBuilder builder(inverted_index.positioned());
-    std::unordered_map<std::string_view, std::uint32_t> next_base;
+    std::string term_buf;
+    std::vector<NextPosition> bases;
     for (const FieldText& field : fields) {
-        if (field.options.indexed) {
-            const std::uint32_t base = next_base[field.name];
-            if (field.options.analyzed) {
-                std::uint32_t end = base;
-                std::optional<std::size_t> slot;
-                for (const Token& token : analyzer.analyze_tokens(field.value)) {
-                    if (!slot) {
-                        slot = builder.field(field.name);
-                    }
-                    const std::uint32_t position = base + static_cast<std::uint32_t>(token.position);
-                    builder.add(*slot, token.term, position);
-                    end = position + 2;
-                }
-                next_base[field.name] = end;
-            } else if (!field.value.empty()) {
-                builder.add(builder.field(field.name), field.value, base);
-                next_base[field.name] = base + 2;
-            }
-        }
-        if (field.options.stored) {
-            prepared.stored.add({std::string(field.name), std::string(field.value), field.options});
-        }
+        prepare_field_into(analyzer, builder, term_buf, bases, prepared.stored, field.name, field.value,
+                           field.options);
     }
     prepared.terms = builder.finish();
     return prepared;
@@ -71,6 +96,25 @@ PreparedDocument Indexer::prepare(const Document& document) const {
         fields.push_back({field.name, field.value, field.options});
     }
     return prepare(fields);
+}
+
+PreparedDocument Indexer::prepare_reusing(const Document& document) {
+    auto timed = index_clocks().analyze.time();
+    scratch_builder.reset();
+    if (scratch_bases.size() > 64) {
+        scratch_bases.clear();
+    } else {
+        for (NextPosition& entry : scratch_bases) {
+            entry.next = 0;
+        }
+    }
+    PreparedDocument prepared;
+    for (const Field& field : document.get_fields()) {
+        prepare_field_into(analyzer, scratch_builder, scratch_term, scratch_bases, prepared.stored, field.name,
+                           field.value, field.options);
+    }
+    prepared.terms = scratch_builder.finish();
+    return prepared;
 }
 
 int Indexer::insert(const PreparedDocument& prepared) {
@@ -111,18 +155,18 @@ int Indexer::add_prepared(const std::string& key, const PreparedDocument& prepar
 }
 
 int Indexer::add_document(const Document& document) {
-    return insert(prepare(document));
+    return insert(prepare_reusing(document));
 }
 
 int Indexer::add_document(const std::string& key, const Document& document) {
-    return add_prepared(key, prepare(document));
+    return add_prepared(key, prepare_reusing(document));
 }
 
 bool Indexer::update_document(int id, const Document& document) {
     if (!doc_store.contains(id)) {
         return false;
     }
-    overwrite(id, prepare(document));
+    overwrite(id, prepare_reusing(document));
     return true;
 }
 

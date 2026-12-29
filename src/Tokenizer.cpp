@@ -52,15 +52,31 @@ CharClass classify(char32_t code_point) {
     return range ? range->kind : CharClass::word;
 }
 
-bool is_inner_apostrophe(std::string_view text, utf8::Decoded current, std::size_t next,
-                         bool inside_word) {
+bool is_inner_apostrophe(std::string_view text, utf8::Decoded current, std::size_t next, bool inside_word) {
     const bool is_apostrophe = current.code_point == U'\'' || current.code_point == curly_apostrophe;
     return is_apostrophe && inside_word && next < text.size() &&
            classify(utf8::decode(text, next).code_point) == CharClass::word;
 }
 
-void emit(std::vector<Token>& tokens, std::string_view text, std::size_t start, std::size_t end) {
-    tokens.push_back({std::string(text.substr(start, end - start)), tokens.size(), start, end});
+}
+
+namespace tokenizer_detail {
+
+StandardStep classify_standard_non_ascii(std::string_view text, std::size_t at, bool inside_word) {
+    const utf8::Decoded current = utf8::decode(text, at);
+    const std::size_t next = at + current.length;
+    switch (classify(current.code_point)) {
+        case CharClass::word:
+            return {next, 0, 0};
+        case CharClass::standalone:
+            return {next, next, 2};
+        case CharClass::separator:
+            if (is_inner_apostrophe(text, current, next, inside_word)) {
+                return {next, 0, 3};
+            }
+            return {next, 0, 1};
+    }
+    return {next, 0, 1};
 }
 
 }
@@ -68,42 +84,8 @@ void emit(std::vector<Token>& tokens, std::string_view text, std::size_t start, 
 std::vector<Token> StandardTokenizer::tokenize_tokens(std::string_view text) const {
     std::vector<Token> tokens;
     tokens.reserve(text.size() / 6 + 4);
-    std::size_t word_start = 0;
-    std::size_t word_end = 0;
-
-    const auto flush = [&] {
-        if (word_end > word_start) {
-            emit(tokens, text, word_start, word_end);
-        }
-        word_start = word_end = 0;
-    };
-
-    for (std::size_t i = 0; i < text.size();) {
-        const utf8::Decoded current = utf8::decode(text, i);
-        const std::size_t next = i + current.length;
-
-        switch (classify(current.code_point)) {
-            case CharClass::word:
-                if (word_end == word_start) {
-                    word_start = i;
-                }
-                word_end = next;
-                break;
-            case CharClass::standalone:
-                flush();
-                emit(tokens, text, i, next);
-                break;
-            case CharClass::separator:
-                if (is_inner_apostrophe(text, current, next, word_end > word_start)) {
-                    word_end = next;
-                } else {
-                    flush();
-                }
-                break;
-        }
-        i = next;
-    }
-
-    flush();
+    each_standard_word(text, [&](std::size_t start, std::size_t end) {
+        tokens.push_back({std::string(text.substr(start, end - start)), tokens.size(), start, end});
+    });
     return tokens;
 }

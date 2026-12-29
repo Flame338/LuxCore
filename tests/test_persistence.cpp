@@ -106,7 +106,7 @@ std::string describe(const Indexer& indexer, int ids) {
         if (!indexer.contains(id)) {
             continue;
         }
-        const std::string& key = indexer.get_key(id);
+        const std::string key(indexer.get_key(id));
         text += "doc " + rank(ranks, id) + " key=" + key;
         if (!key.empty()) {
             const std::optional<int> found = indexer.find_id(key);
