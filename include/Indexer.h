@@ -30,11 +30,20 @@ struct PreparedDocument {
 
 class Indexer {
 private:
+    struct NextPosition {
+        std::string name;
+        std::uint32_t next = 0;
+    };
+
     Analyzer analyzer;
     InvertedIndex inverted_index;
     DocumentStore doc_store;
     DocumentKeys doc_keys;
+    DocumentTermsBuilder scratch_builder;
+    std::string scratch_term;
+    std::vector<NextPosition> scratch_bases;
 
+    PreparedDocument prepare_reusing(const Document& document);
     int insert(const PreparedDocument& prepared);
     void overwrite(int id, const PreparedDocument& prepared);
 
@@ -52,7 +61,7 @@ public:
     bool remove_document(const std::string& key);
 
     std::optional<int> find_id(const std::string& key) const { return doc_keys.find(key); }
-    const std::string& get_key(int id) const { return doc_keys.key_of(id); }
+    std::string_view get_key(int id) const noexcept { return doc_keys.key_of(id); }
     bool contains(int id) const { return doc_store.contains(id); }
 
     const InvertedIndex& get_index() const { return inverted_index; }

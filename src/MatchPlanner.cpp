@@ -8,47 +8,31 @@
 
 namespace {
 
-constexpr std::size_t max_fuzzy_candidates = 20;
-
-std::size_t max_completions(std::size_t prefix_length) {
-    if (prefix_length <= 1) {
-        return 0;
-    }
-    if (prefix_length == 2) {
-        return 4;
-    }
-    return 32;
-}
-
 std::vector<std::string> kept_completions(const Scope& scope, const std::string& prefix) {
     const std::size_t limit = max_completions(utf8::count_code_points(prefix));
     if (limit == 0) {
         return {};
     }
 
-    std::vector<TermPostings> completions = scope.terms_with_prefix(prefix);
-    std::erase_if(completions, [&prefix](const TermPostings& match) { return match.term == prefix; });
-
-    if (completions.size() > limit) {
-        std::partial_sort(completions.begin(), completions.begin() + limit, completions.end(), more_common);
-        completions.resize(limit);
-    }
+    std::vector<TermIdPostings> best;
+    best.reserve(limit);
+    const ByPopularity order{scope.index};
+    scope.index.for_each_prefix_term(prefix, scope.field, true, [&](TermId id, std::size_t df) {
+        offer_best(best, limit, TermIdPostings{id, df}, order);
+    });
+    rank_best(best, order);
 
     std::vector<std::string> kept;
-    kept.reserve(completions.size());
-    for (const TermPostings& completion : completions) {
-        kept.emplace_back(completion.term);
+    kept.reserve(best.size());
+    for (const TermIdPostings& completion : best) {
+        kept.emplace_back(scope.index.term_text(completion.term));
     }
     return kept;
 }
 
-struct RankedMatch {
-    FuzzyMatch match;
-    std::size_t frequency;
-};
-
 struct CachedCandidates {
     std::uint64_t state = 0;
+    std::size_t max_distance = 0;
     std::string term;
     std::vector<FuzzyMatch> matches;
 };
@@ -68,41 +52,33 @@ std::vector<FuzzyMatch> fuzzy_candidates(const InvertedIndex& index, const std::
     thread_local std::size_t next_slot = 0;
     const std::uint64_t state = index.state();
     for (const CachedCandidates& entry : cache) {
-        if (entry.state == state && entry.term == term) {
+        if (entry.state == state && entry.max_distance == max_distance && entry.term == term) {
             return entry.matches;
         }
     }
 
     std::vector<FuzzyMatch> matches = rank_fuzzy_candidates(index, term, max_distance);
-    cache[next_slot] = {state, term, matches};
+    cache[next_slot] = {state, max_distance, term, matches};
     next_slot = (next_slot + 1) % candidate_cache_slots;
     return matches;
 }
 
 std::vector<FuzzyMatch> rank_fuzzy_candidates(const InvertedIndex& index, const std::string& term,
                                               std::size_t max_distance) {
-    std::vector<FuzzyMatch> matches;
-
-    std::vector<RankedMatch> ranked;
-    for (FuzzyMatch& match : index.fuzzy_terms(term, max_distance)) {
-        if (match.distance > 0) {
-            const std::size_t frequency = index.get_document_frequency(match.term);
-            ranked.push_back({std::move(match), frequency});
+    std::vector<RankedIdMatch> best;
+    best.reserve(max_fuzzy_candidates);
+    const ByIdCloseness order{index};
+    index.for_each_fuzzy_id(term, max_distance, [&](TermId id, std::size_t distance, std::size_t df) {
+        if (distance > 0) {
+            offer_best(best, max_fuzzy_candidates, RankedIdMatch{id, distance, df}, order);
         }
-    }
+    });
+    rank_best(best, order);
 
-    const std::size_t kept = std::min(ranked.size(), max_fuzzy_candidates);
-    std::partial_sort(ranked.begin(), ranked.begin() + kept, ranked.end(),
-                      [](const RankedMatch& a, const RankedMatch& b) {
-                          if (a.match.distance != b.match.distance) {
-                              return a.match.distance < b.match.distance;
-                          }
-                          return a.frequency != b.frequency ? a.frequency > b.frequency : a.match.term < b.match.term;
-                      });
-
-    matches.reserve(kept);
-    for (std::size_t i = 0; i < kept; i++) {
-        matches.push_back(std::move(ranked[i].match));
+    std::vector<FuzzyMatch> matches;
+    matches.reserve(best.size());
+    for (const RankedIdMatch& ranked : best) {
+        matches.push_back({std::string(index.term_text(ranked.id)), ranked.distance});
     }
     return matches;
 }

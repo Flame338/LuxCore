@@ -5,15 +5,32 @@
 #include <algorithm>
 #include <stdexcept>
 
+void DocumentTermsBuilder::reset() {
+    result.fields.clear();
+    result.text.clear();
+    result.positions.clear();
+    for (Table& table : tables) {
+        table.slots.clear();
+        table.occurrences.clear();
+    }
+    cursor.clear();
+}
+
 std::size_t DocumentTermsBuilder::field(std::string_view name) {
     for (std::size_t i = 0; i < result.fields.size(); i++) {
         if (result.fields[i].name == name) {
             return i;
         }
     }
+    const std::size_t index = result.fields.size();
     result.fields.push_back({std::string(name), {}});
-    tables.emplace_back();
-    return result.fields.size() - 1;
+    if (index < tables.size()) {
+        tables[index].slots.clear();
+        tables[index].occurrences.clear();
+    } else {
+        tables.emplace_back();
+    }
+    return index;
 }
 
 std::uint32_t DocumentTermsBuilder::intern(std::size_t field, std::string_view term) {
@@ -72,8 +89,7 @@ DocumentTerms DocumentTermsBuilder::finish() {
         }
         result.positions.resize(total);
         std::uint32_t next = 0;
-        std::vector<std::uint32_t> cursor;
-        for (std::size_t f = 0; f < tables.size(); f++) {
+        for (std::size_t f = 0; f < result.fields.size(); f++) {
             std::vector<DocumentTerms::Term>& terms = result.fields[f].terms;
             cursor.resize(terms.size());
             for (std::size_t i = 0; i < terms.size(); i++) {
@@ -92,6 +108,9 @@ DocumentTerms DocumentTermsBuilder::finish() {
             }
         }
     }
-    tables.clear();
-    return std::move(result);
+    const bool positioned = result.positioned;
+    DocumentTerms out = std::move(result);
+    result = DocumentTerms{};
+    result.positioned = positioned;
+    return out;
 }

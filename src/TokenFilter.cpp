@@ -233,32 +233,42 @@ char ascii_lower(char c) {
     return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
 }
 
-void to_lower(std::string& word) {
-    std::ranges::transform(word, word.begin(), ascii_lower);
-}
-
-bool is_ascii(std::string_view text) {
-    return std::ranges::all_of(text, [](char c) { return static_cast<unsigned char>(c) < 0x80; });
-}
-
 void append_folded(std::string& out, std::string_view original, char32_t code_point) {
     if (code_point < 0x80) {
         out += ascii_lower(static_cast<char>(code_point));
-    } else if (const FoldText* rule = code_point_ranges::find(fold_text_rules, code_point)) {
-        for (const char32_t replacement : rule->replacement) {
-            utf8::append(out, replacement);
-        }
-    } else if (const FoldShift* rule = code_point_ranges::find(fold_shift_rules, code_point);
-               rule && (code_point - rule->first) % rule->step == 0) {
-        utf8::append(out, code_point + rule->delta);
-    } else {
-        out.append(original);
+        return;
     }
+    const bool in_fold_range = code_point >= 0x00C0 && (
+        code_point <= 0x052F ||
+        (code_point >= 0x1E00 && code_point <= 0x1EFF) ||
+        (code_point >= 0xFF10 && code_point <= 0xFF5A));
+    if (in_fold_range) {
+        if (const FoldText* rule = code_point_ranges::find(fold_text_rules, code_point)) {
+            for (const char32_t replacement : rule->replacement) {
+                utf8::append(out, replacement);
+            }
+            return;
+        }
+        if (const FoldShift* rule = code_point_ranges::find(fold_shift_rules, code_point);
+            rule && (code_point - rule->first) % rule->step == 0) {
+            utf8::append(out, code_point + rule->delta);
+            return;
+        }
+    }
+    out.append(original);
 }
 
 void fold(std::string& token) {
-    if (is_ascii(token)) {
-        to_lower(token);
+    bool ascii = true;
+    for (char& ch : token) {
+        const unsigned char byte = static_cast<unsigned char>(ch);
+        if (byte >= 0x80) {
+            ascii = false;
+            break;
+        }
+        ch = ascii_lower(ch);
+    }
+    if (ascii) {
         return;
     }
 
@@ -272,6 +282,39 @@ void fold(std::string& token) {
     token = std::move(folded);
 }
 
+}
+
+void fold_term(std::string& term) {
+    fold(term);
+}
+
+void normalize_apostrophes(std::string& term) {
+    constexpr std::string_view curly_apostrophe = "\xE2\x80\x99";
+    const std::size_t len = term.size();
+    if (len < 3 || term.find('\xE2') >= len - 2) {
+        return;
+    }
+    std::size_t read = 0;
+    std::size_t write = 0;
+    while (read < len) {
+        if (len - read >= 3 && term[read] == curly_apostrophe[0] && term[read + 1] == curly_apostrophe[1] &&
+            term[read + 2] == curly_apostrophe[2]) {
+            term[write] = '\'';
+            read += 3;
+        } else {
+            term[write] = term[read];
+            read++;
+        }
+        write++;
+    }
+    term.resize(write);
+}
+
+void strip_english_possessive(std::string& term) {
+    const std::size_t len = term.size();
+    if (len > 2 && term[len - 2] == '\'' && (term[len - 1] == 's' || term[len - 1] == 'S')) {
+        term.resize(len - 2);
+    }
 }
 
 void TokenFilter::apply(std::vector<std::string>& terms) const {
@@ -292,23 +335,14 @@ void UnicodeFoldingFilter::filter(std::vector<Token>& tokens) const {
 }
 
 void NormalizeApostropheFilter::filter(std::vector<Token>& tokens) const {
-    constexpr std::string_view curly_apostrophe = "\xE2\x80\x99";
-
     for (Token& token : tokens) {
-        std::string& term = token.term;
-        for (std::size_t pos = term.find(curly_apostrophe); pos != std::string::npos;
-             pos = term.find(curly_apostrophe, pos + 1)) {
-            term.replace(pos, curly_apostrophe.size(), "'");
-        }
+        normalize_apostrophes(token.term);
     }
 }
 
 void EnglishPossessiveFilter::filter(std::vector<Token>& tokens) const {
     for (Token& token : tokens) {
-        std::string& term = token.term;
-        if (term.size() > 2 && (term.ends_with("'s") || term.ends_with("'S"))) {
-            term.resize(term.size() - 2);
-        }
+        strip_english_possessive(token.term);
     }
 }
 
@@ -326,7 +360,10 @@ StopWordFilter::StopWordFilter(const std::string& stop_words_path) {
     while (file >> word) {
         fold(word);
         if (!word.empty()) {
-            stop_words.insert(word);
+            const std::size_t len = word.size();
+            min_len = std::min(min_len, len);
+            max_len = std::max(max_len, len);
+            stop_words.insert(std::move(word));
         }
     }
 }
@@ -343,5 +380,8 @@ std::string StopWordFilter::settings() const {
 }
 
 void StopWordFilter::filter(std::vector<Token>& tokens) const {
-    std::erase_if(tokens, [this](const Token& token) { return stop_words.contains(token.term); });
+    if (stop_words.empty()) {
+        return;
+    }
+    std::erase_if(tokens, [this](const Token& token) { return contains(token.term); });
 }

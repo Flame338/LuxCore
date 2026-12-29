@@ -114,15 +114,26 @@ class TermDictionary {
 
         // Calls visit(id) for the live terms that start with prefix, in ascending term order.
         template <typename Visit>
-        void for_each_with_prefix(std::string_view prefix, Visit&& visit) const {
-            const std::uint32_t top = trie.locate(prefix, *this);
+        void for_each_with_prefix_id(std::string_view prefix, bool skip_exact, Visit&& visit) const {
+            bool exact = false;
+            const std::uint32_t top = trie.locate(prefix, *this, &exact);
             if (top != TermTrie::no_node) {
-                trie.for_each_term_below(top, visit);
+                trie.for_each_term_below(top, visit, skip_exact && exact);
             }
+        }
+
+        template <typename Visit>
+        void for_each_with_prefix(std::string_view prefix, Visit&& visit) const {
+            for_each_with_prefix_id(prefix, false, visit);
         }
 
         void with_prefix(std::string_view prefix, std::vector<TermId>& out) const {
             for_each_with_prefix(prefix, [&out](TermId id) { out.push_back(id); });
+        }
+
+        template <typename Visit>
+        void for_each_fuzzy_id(std::string_view term, std::size_t max_distance, Visit&& visit) const {
+            trie.for_each_fuzzy_id(term, max_distance, *this, visit);
         }
 
         std::vector<FuzzyMatch> fuzzy(std::string_view term, std::size_t max_distance) const {
