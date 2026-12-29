@@ -8,6 +8,7 @@
 #include <iterator>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 using TermId = std::uint32_t;
@@ -43,8 +44,8 @@ class TermTrie {
             void set_label(std::uint32_t length, std::uint8_t first_byte) { label = (length << 8) | first_byte; }
         };
 
-        struct FuzzySearch;
         struct PendingBytes;
+        struct BitNfa;
 
         std::vector<Node> nodes{Node{}};
         std::vector<std::uint32_t> free_nodes;
@@ -59,7 +60,11 @@ class TermTrie {
         void replace_child(std::uint32_t parent, std::uint32_t child, std::uint32_t replacement);
         void merge_into_only_child(std::uint32_t parent, std::uint32_t node);
         std::string_view label_of(const Node& node, std::size_t depth, const TermDictionary& terms) const;
-        void collect(FuzzySearch& search) const;
+        std::uint32_t locate_exact(std::string_view term, const TermDictionary& terms) const;
+
+        using FuzzyVisit = void (*)(void* context, TermId id, std::size_t distance);
+        void each_fuzzy_hit(std::string_view term, std::size_t max_distance, const TermDictionary& terms,
+                            void* context, FuzzyVisit visit) const;
 
         // Ids waiting for a visit. A leaf chain is walked without touching it, so it stays small.
         struct PendingNodes {
@@ -100,21 +105,27 @@ class TermTrie {
 
         // Calls visit(id) for every term at or below top, in ascending term order.
         template <typename Visit>
-        void for_each_term_below(std::uint32_t top, Visit&& visit) const {
+        void for_each_term_below(std::uint32_t top, Visit&& visit, bool skip_root = false) const {
             PendingNodes pending;
             std::uint32_t node = top;
+            if (skip_root) {
+                node = nodes[top].first_child;
+                if (node == none) {
+                    return;
+                }
+            }
             for (;;) {
                 const Node& current = nodes[node];
                 if (current.is_terminal()) {
                     visit(current.term_id());
                 }
-                const bool below_top = node != top;
+                const bool has_sibling = (skip_root || node != top) && current.next_sibling != none;
                 if (current.first_child != none) {
-                    if (below_top && current.next_sibling != none) {
+                    if (has_sibling) {
                         pending.push(current.next_sibling);
                     }
                     node = current.first_child;
-                } else if (below_top && current.next_sibling != none) {
+                } else if (has_sibling) {
                     node = current.next_sibling;
                 } else if (!pending.is_empty()) {
                     node = pending.pop();
@@ -123,6 +134,21 @@ class TermTrie {
                 }
             }
         }
+
+        // The node whose subtree holds exactly the terms that start with prefix, or no_node.
+        std::uint32_t locate(std::string_view prefix, const TermDictionary& terms,
+                             bool* exact_match = nullptr) const;
+
+        template <typename Visit>
+        void for_each_fuzzy_id(std::string_view term, std::size_t max_distance, const TermDictionary& terms,
+                               Visit&& visit) const {
+            each_fuzzy_hit(
+                term, max_distance, terms, &visit,
+                [](void* context, TermId id, std::size_t distance) {
+                    (*static_cast<std::remove_reference_t<Visit>*>(context))(id, distance);
+                });
+        }
+
         std::vector<FuzzyMatch> candidates(std::string_view term, std::size_t max_distance,
                                            const TermDictionary& terms) const;
 
