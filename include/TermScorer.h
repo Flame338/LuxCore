@@ -3,9 +3,12 @@
 #include "InvertedIndex.h"
 #include "Scoring.h"
 
+#include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <queue>
 #include <span>
@@ -152,6 +155,71 @@ struct SearchScratch {
         fuzzy_ranked.reserve(max_fuzzy_candidates);
     }
 };
+
+struct FuzzyMatchCache {
+    static constexpr std::size_t slot_count = 16;
+
+    struct Entry {
+        std::uint64_t state = 0;
+        std::size_t max_distance = 0;
+        std::string term;
+        std::vector<FuzzyMatch> matches;
+    };
+
+    std::array<Entry, slot_count> entries;
+    std::size_t next_slot = 0;
+};
+
+struct ReaderShardPool {
+    static constexpr std::size_t shard_count = 64;
+
+    struct alignas(64) Shard {
+        std::mutex mtx;
+        SearchScratch scratch;
+        FuzzyIdCache id_cache;
+        FuzzyMatchCache match_cache;
+    };
+
+    struct Guard {
+        Shard* shard;
+
+        explicit Guard(Shard* s) noexcept : shard(s) {}
+        ~Guard() {
+            if (shard != nullptr) {
+                shard->mtx.unlock();
+            }
+        }
+        Guard(const Guard&) = delete;
+        Guard& operator=(const Guard&) = delete;
+        Guard(Guard&& other) noexcept : shard(std::exchange(other.shard, nullptr)) {}
+        Guard& operator=(Guard&&) = delete;
+
+        Shard* operator->() const noexcept { return shard; }
+        Shard& operator*() const noexcept { return *shard; }
+    };
+
+    std::array<Shard, shard_count> shards;
+
+    Guard acquire() {
+        static std::atomic<std::uint64_t> next_id{1};
+        thread_local std::size_t slot = 0;
+        if (slot == 0) {
+            const std::uint64_t id = next_id.fetch_add(1, std::memory_order_relaxed);
+            slot = static_cast<std::size_t>(((id * 0x9E3779B97F4A7C15ULL) >> 32) % shard_count) + 1;
+        }
+        const std::size_t home = slot - 1;
+        for (std::size_t step = 0; step < shard_count; step++) {
+            Shard& candidate = shards[(home + step) % shard_count];
+            if (candidate.mtx.try_lock()) {
+                return Guard(&candidate);
+            }
+        }
+        shards[home].mtx.lock();
+        return Guard(&shards[home]);
+    }
+};
+
+ReaderShardPool& reader_shards_of(const InvertedIndex& index);
 
 struct Scope {
     const InvertedIndex& index;

@@ -9,9 +9,6 @@
 
 namespace {
 
-thread_local SearchScratch thread_scratch;
-thread_local FuzzyIdCache thread_id_cache;
-
 void merge_exact_and_fuzzy_into(ScoredDocs& merged, const ScoredDocs& exact, const ScoredDocs& fuzzy) {
     merged.clear();
     merged.reserve(exact.size() + fuzzy.size());
@@ -243,14 +240,15 @@ std::vector<SearchHit> Searcher::finish(TopKCollector& collector) const {
 
 void Searcher::search_direct(std::string_view query_string, std::optional<std::string_view> field, std::size_t top_k,
                              void* ctx, HitEmit emit) const {
-    SearchScratch& scratch = thread_scratch;
-    search_scored_into_heap(inverted_index, analyzer, options, query_string, field, top_k, thread_id_cache, scratch);
+    auto shard = reader_shards_of(inverted_index).acquire();
+    search_scored_into_heap(inverted_index, analyzer, options, query_string, field, top_k, shard->id_cache,
+                            shard->scratch);
     if (keys != nullptr) {
-        for (const ScoredDoc& doc : scratch.heap) {
+        for (const ScoredDoc& doc : shard->scratch.heap) {
             emit(ctx, doc.doc_id, doc.score, keys->key_of(doc.doc_id));
         }
     } else {
-        for (const ScoredDoc& doc : scratch.heap) {
+        for (const ScoredDoc& doc : shard->scratch.heap) {
             emit(ctx, doc.doc_id, doc.score, {});
         }
     }
@@ -261,12 +259,12 @@ void Searcher::suggest_direct(std::string_view query_string, std::optional<std::
     if (limit == 0) {
         return;
     }
-    SearchScratch& scratch = thread_scratch;
-    if (!analyzer.query_prefix_into(query_string, scratch.term_buf)) {
+    auto shard = reader_shards_of(inverted_index).acquire();
+    if (!analyzer.query_prefix_into(query_string, shard->scratch.term_buf)) {
         return;
     }
-    collect_prefix_top(inverted_index, scratch.term_buf, field, limit, scratch.top_prefix);
-    for (const TermIdPostings& found : scratch.top_prefix) {
+    collect_prefix_top(inverted_index, shard->scratch.term_buf, field, limit, shard->scratch.top_prefix);
+    for (const TermIdPostings& found : shard->scratch.top_prefix) {
         emit(ctx, inverted_index.term_text(found.term), found.document_frequency);
     }
 }
@@ -287,17 +285,17 @@ TextPlan Searcher::plan(const std::string& query_string, std::optional<std::stri
 
 std::vector<SearchHit> Searcher::search(const std::string& query_string, int top_k) const {
     const std::size_t limit = top_k > 0 ? static_cast<std::size_t>(top_k) : 0;
-    SearchScratch& scratch = thread_scratch;
-    search_scored_into_heap(inverted_index, analyzer, options, query_string, std::nullopt, limit, thread_id_cache,
-                            scratch);
+    auto shard = reader_shards_of(inverted_index).acquire();
+    search_scored_into_heap(inverted_index, analyzer, options, query_string, std::nullopt, limit, shard->id_cache,
+                            shard->scratch);
     std::vector<SearchHit> hits;
-    hits.reserve(scratch.heap.size());
+    hits.reserve(shard->scratch.heap.size());
     if (keys != nullptr) {
-        for (const ScoredDoc& doc : scratch.heap) {
+        for (const ScoredDoc& doc : shard->scratch.heap) {
             hits.push_back({doc.doc_id, doc.score, std::string(keys->key_of(doc.doc_id))});
         }
     } else {
-        for (const ScoredDoc& doc : scratch.heap) {
+        for (const ScoredDoc& doc : shard->scratch.heap) {
             hits.push_back({doc.doc_id, doc.score, {}});
         }
     }
@@ -306,16 +304,17 @@ std::vector<SearchHit> Searcher::search(const std::string& query_string, int top
 
 std::vector<SearchHit> Searcher::search_in(std::string_view field, const std::string& query_string, int top_k) const {
     const std::size_t limit = top_k > 0 ? static_cast<std::size_t>(top_k) : 0;
-    SearchScratch& scratch = thread_scratch;
-    search_scored_into_heap(inverted_index, analyzer, options, query_string, field, limit, thread_id_cache, scratch);
+    auto shard = reader_shards_of(inverted_index).acquire();
+    search_scored_into_heap(inverted_index, analyzer, options, query_string, field, limit, shard->id_cache,
+                            shard->scratch);
     std::vector<SearchHit> hits;
-    hits.reserve(scratch.heap.size());
+    hits.reserve(shard->scratch.heap.size());
     if (keys != nullptr) {
-        for (const ScoredDoc& doc : scratch.heap) {
+        for (const ScoredDoc& doc : shard->scratch.heap) {
             hits.push_back({doc.doc_id, doc.score, std::string(keys->key_of(doc.doc_id))});
         }
     } else {
-        for (const ScoredDoc& doc : scratch.heap) {
+        for (const ScoredDoc& doc : shard->scratch.heap) {
             hits.push_back({doc.doc_id, doc.score, {}});
         }
     }
@@ -328,13 +327,13 @@ std::vector<Suggestion> Searcher::suggest_scoped(const std::string& query_string
     if (limit == 0) {
         return suggestions;
     }
-    SearchScratch& scratch = thread_scratch;
-    if (!analyzer.query_prefix_into(query_string, scratch.term_buf)) {
+    auto shard = reader_shards_of(inverted_index).acquire();
+    if (!analyzer.query_prefix_into(query_string, shard->scratch.term_buf)) {
         return suggestions;
     }
-    collect_prefix_top(inverted_index, scratch.term_buf, field, limit, scratch.top_prefix);
-    suggestions.reserve(scratch.top_prefix.size());
-    for (const TermIdPostings& found : scratch.top_prefix) {
+    collect_prefix_top(inverted_index, shard->scratch.term_buf, field, limit, shard->scratch.top_prefix);
+    suggestions.reserve(shard->scratch.top_prefix.size());
+    for (const TermIdPostings& found : shard->scratch.top_prefix) {
         suggestions.push_back({std::string(inverted_index.term_text(found.term)), found.document_frequency});
     }
     return suggestions;

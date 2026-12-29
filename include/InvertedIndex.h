@@ -5,6 +5,7 @@
 #include "PostingStore.h"
 #include "TermDictionary.h"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -19,6 +20,8 @@
 class ByteWriter;
 class ByteReader;
 class FileIds;
+struct ReaderShardPool;
+void destroy_reader_pool(ReaderShardPool* pool) noexcept;
 
 struct IndexMemory {
     std::size_t posting_bytes;
@@ -106,6 +109,7 @@ class InvertedIndex {
         std::vector<TermId> scratch_terms;
         std::vector<std::uint32_t> touched_fields;
         int total_documents = 0;
+        mutable std::atomic<ReaderShardPool*> reader_pool{nullptr};
 
         std::size_t name_rank(std::string_view name) const;
         std::uint32_t field_for(std::string_view name);
@@ -121,10 +125,13 @@ class InvertedIndex {
 
     public:
         explicit InvertedIndex(Positions positions = Positions::Off) : positions(positions) {}
+        ~InvertedIndex();
         InvertedIndex(const InvertedIndex&) = delete;
         InvertedIndex& operator=(const InvertedIndex&) = delete;
-        InvertedIndex(InvertedIndex&&) = default;
-        InvertedIndex& operator=(InvertedIndex&&) = default;
+        InvertedIndex(InvertedIndex&& other) noexcept;
+        InvertedIndex& operator=(InvertedIndex&& other) noexcept;
+
+        std::atomic<ReaderShardPool*>& reader_pool_slot() const noexcept { return reader_pool; }
 
         bool positioned() const { return positions == Positions::On; }
         bool accepts(const DocumentTerms& document) const { return document.positioned == positioned(); }
