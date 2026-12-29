@@ -36,6 +36,49 @@ void put_frequency(unsigned char* frequencies, std::uint8_t width, std::size_t i
     }
 }
 
+std::uint32_t read_frequency_raw(const unsigned char* frequencies, std::uint8_t width, std::size_t index) {
+    if (width == 1) {
+        return frequencies[index];
+    }
+    if (width == 2) {
+        std::uint16_t value;
+        std::memcpy(&value, frequencies + index * 2, 2);
+        return value;
+    }
+    std::uint32_t value;
+    std::memcpy(&value, frequencies + index * 4, 4);
+    return value;
+}
+
+std::size_t lower_bound_u32(const std::uint32_t* docs, std::size_t count, std::uint32_t wanted) {
+    std::size_t low = 0;
+    std::size_t high = count;
+    while (low < high) {
+        const std::size_t middle = low + (high - low) / 2;
+        if (docs[middle] < wanted) {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    return low;
+}
+
+void shift_offsets_after(std::uint32_t* offsets, std::size_t count, std::size_t from, std::uint32_t cutoff,
+                         std::uint32_t delta, bool sorted) {
+    if (sorted) {
+        for (std::size_t i = from; i < count; i++) {
+            offsets[i] -= delta;
+        }
+    } else {
+        for (std::size_t i = 0; i < count; i++) {
+            if (offsets[i] > cutoff) {
+                offsets[i] -= delta;
+            }
+        }
+    }
+}
+
 }
 
 std::uint32_t PostingStore::capacity_for(std::uint32_t size) {
@@ -170,6 +213,7 @@ void PostingStore::assign(ListId id, std::span<const std::uint32_t> docs, std::s
                           PositionList positions) {
     store(lists[id], docs, frequencies);
     if (!positions.offsets.empty()) {
+        positions.offsets_sorted = std::is_sorted(positions.offsets.begin(), positions.offsets.end());
         if (id >= position_lists.size()) {
             position_lists.resize(lists.size());
         }
@@ -237,12 +281,23 @@ void PostingStore::insert(ListId id, int doc_id, std::span<const std::uint32_t> 
         position_lists.resize(lists.size());
     }
     PositionList& list = position_lists[id];
-    if (!list.offsets.empty()) {
+    const std::uint32_t offset = static_cast<std::uint32_t>(list.positions.size());
+    const std::size_t count = list.offsets.size();
+    if (count == 0) {
+        list.offsets.push_back(offset);
+        list.offsets_sorted = true;
+    } else if (index == count) {
         make_room_for(list.offsets, 1);
+        list.offsets.push_back(offset);
+    } else {
+        make_room_for(list.offsets, 1);
+        list.offsets.insert(list.offsets.begin() + static_cast<std::ptrdiff_t>(index), offset);
+        list.offsets_sorted = false;
     }
-    list.offsets.insert(list.offsets.begin() + index, static_cast<std::uint32_t>(list.positions.size()));
-    make_room_for(list.positions, positions.size());
-    list.positions.insert(list.positions.end(), positions.begin(), positions.end());
+    if (!positions.empty()) {
+        make_room_for(list.positions, positions.size());
+        list.positions.insert(list.positions.end(), positions.begin(), positions.end());
+    }
 }
 
 void PostingStore::erase_positions(ListId id, std::size_t index, std::uint32_t frequency) {
@@ -250,47 +305,79 @@ void PostingStore::erase_positions(ListId id, std::size_t index, std::uint32_t f
         return;
     }
     PositionList& list = position_lists[id];
+    const std::size_t entries = list.offsets.size();
     const std::uint32_t offset = list.offsets[index];
-    list.offsets.erase(list.offsets.begin() + index);
-    list.positions.erase(list.positions.begin() + offset, list.positions.begin() + offset + frequency);
-    for (std::uint32_t& other : list.offsets) {
-        if (other > offset) {
-            other -= frequency;
+    const std::size_t remaining = entries - 1;
+    if (remaining == 0) {
+        list.offsets.clear();
+        list.positions.clear();
+        list.offsets_sorted = true;
+        return;
+    }
+    std::uint32_t* offset_data = list.offsets.data();
+    if (index < remaining) {
+        std::memmove(offset_data + index, offset_data + index + 1, (remaining - index) * sizeof(std::uint32_t));
+    }
+    list.offsets.resize(remaining);
+    if (frequency > 0) {
+        const std::size_t total = list.positions.size();
+        std::uint32_t* pos_data = list.positions.data();
+        const std::size_t tail = total - offset - frequency;
+        if (tail > 0) {
+            std::memmove(pos_data + offset, pos_data + offset + frequency, tail * sizeof(std::uint32_t));
         }
+        list.positions.resize(total - frequency);
+        shift_offsets_after(offset_data, remaining, index, offset, frequency, list.offsets_sorted);
+    }
+    if (remaining == 1) {
+        list.offsets_sorted = true;
     }
 }
 
 void PostingStore::erase(ListId id, int doc_id) {
     List& list = lists[id];
-    const Postings old = view(list);
     const std::uint32_t size = list.size;
-    const std::size_t index = old.lower_bound(doc_id);
-    if (index == size || old.doc_id(index) != doc_id) {
+    if (size == 0) {
         return;
     }
-    erase_positions(id, index, static_cast<std::uint32_t>(old.term_frequency(index)));
-
-    const std::size_t after = size - index - 1;
+    const std::uint32_t wanted = static_cast<std::uint32_t>(doc_id);
     if (size == 1) {
+        if (list.storage.single.doc != wanted) {
+            return;
+        }
+        erase_positions(id, 0, list.storage.single.frequency);
         list.size = 0;
-        return;
-    }
-    if (size == 2) {
-        const Posting kept = old[1 - index];
-        std::free(list.storage.block);
-        list.storage.single = {static_cast<std::uint32_t>(kept.doc_id), static_cast<std::uint32_t>(kept.term_frequency)};
-        list.size = 1;
         return;
     }
 
     const std::uint8_t width = widths[list.width_code];
     const std::uint32_t old_capacity = capacity_for(size);
-    const std::uint32_t capacity = capacity_for(size - 1);
     std::uint32_t* old_docs = reinterpret_cast<std::uint32_t*>(list.storage.block);
+    const std::size_t index = lower_bound_u32(old_docs, size, wanted);
+    if (index == size || old_docs[index] != wanted) {
+        return;
+    }
     unsigned char* old_stored = list.storage.block + static_cast<std::size_t>(old_capacity) * sizeof(std::uint32_t);
+    erase_positions(id, index, read_frequency_raw(old_stored, width, index));
+
+    if (size == 2) {
+        const std::size_t kept = 1 - index;
+        const std::uint32_t kept_doc = old_docs[kept];
+        const std::uint32_t kept_freq = read_frequency_raw(old_stored, width, kept);
+        std::free(list.storage.block);
+        list.storage.single = {kept_doc, kept_freq};
+        list.width_code = 0;
+        list.size = 1;
+        return;
+    }
+
+    const std::size_t after = size - index - 1;
+    const std::uint32_t capacity = capacity_for(size - 1);
     if (capacity == old_capacity) {
-        std::memmove(old_docs + index, old_docs + index + 1, after * sizeof(std::uint32_t));
-        std::memmove(old_stored + index * width, old_stored + (index + 1) * width, after * width);
+        if (after > 0) {
+            std::memmove(old_docs + index, old_docs + index + 1, after * sizeof(std::uint32_t));
+            std::memmove(old_stored + index * width, old_stored + (index + 1) * width, after * width);
+        }
     } else {
         unsigned char* block = allocate(block_bytes(capacity, width));
         std::uint32_t* docs = reinterpret_cast<std::uint32_t*>(block);

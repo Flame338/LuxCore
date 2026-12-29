@@ -135,6 +135,7 @@ struct PositionList {
 
     std::vector<std::uint32_t> offsets;
     std::vector<std::uint32_t> positions;
+    bool offsets_sorted = true;
 };
 
 struct PostingList {
