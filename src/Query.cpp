@@ -1,12 +1,12 @@
 #include "Query.h"
 
 #include <algorithm>
-#include <unordered_map>
 
 namespace {
 
 ScoredDocs intersect(const ScoredDocs& a, const ScoredDocs& b) {
     ScoredDocs result;
+    result.reserve(std::min(a.size(), b.size()));
     auto left = a.begin();
     auto right = b.begin();
     while (left != a.end() && right != b.end()) {
@@ -23,72 +23,36 @@ ScoredDocs intersect(const ScoredDocs& a, const ScoredDocs& b) {
     return result;
 }
 
-constexpr std::size_t skew_ratio = 8;
-
-ScoredDocs unite_skewed(const ScoredDocs& small, const ScoredDocs& large) {
-    ScoredDocs result;
-    result.reserve(small.size() + large.size());
-    auto rest = large.begin();
-    for (const ScoredDoc& doc : small) {
-        const auto found = std::ranges::lower_bound(rest, large.end(), doc.doc_id, {}, &ScoredDoc::doc_id);
-        result.insert(result.end(), rest, found);
-        if (found != large.end() && found->doc_id == doc.doc_id) {
-            result.push_back({doc.doc_id, found->score + doc.score});
-            rest = found + 1;
-        } else {
-            result.push_back(doc);
-            rest = found;
-        }
+void unite_into(ScoredDocs& result, ScoredDocs&& more, ScoredDocs& scratch) {
+    if (more.empty()) {
+        return;
     }
-    result.insert(result.end(), rest, large.end());
-    return result;
+    if (result.empty()) {
+        result = std::move(more);
+    } else {
+        unite_into_buf(scratch, result, more);
+        result.swap(scratch);
+    }
 }
 
-ScoredDocs unite(const ScoredDocs& a, const ScoredDocs& b) {
-    if (a.size() * skew_ratio <= b.size()) {
-        return unite_skewed(a, b);
-    }
-    if (b.size() * skew_ratio <= a.size()) {
-        return unite_skewed(b, a);
-    }
-    ScoredDocs result;
-    result.reserve(a.size() + b.size());
-    auto left = a.begin();
-    auto right = b.begin();
-    while (left != a.end() && right != b.end()) {
-        if (left->doc_id < right->doc_id) {
-            result.push_back(*left++);
-        } else if (right->doc_id < left->doc_id) {
-            result.push_back(*right++);
-        } else {
-            result.push_back({left->doc_id, left->score + right->score});
-            ++left;
+void subtract_in_place(ScoredDocs& docs, const ScoredDocs& excluded) {
+    auto right = excluded.begin();
+    std::size_t kept = 0;
+    for (std::size_t i = 0; i < docs.size(); i++) {
+        const ScoredDoc doc = docs[i];
+        while (right != excluded.end() && right->doc_id < doc.doc_id) {
             ++right;
         }
-    }
-    result.insert(result.end(), left, a.end());
-    result.insert(result.end(), right, b.end());
-    return result;
-}
-
-ScoredDocs subtract(const ScoredDocs& a, const ScoredDocs& b) {
-    ScoredDocs result;
-    auto right = b.begin();
-    for (const ScoredDoc& doc : a) {
-        while (right != b.end() && right->doc_id < doc.doc_id) {
-            ++right;
-        }
-        if (right == b.end() || right->doc_id != doc.doc_id) {
-            result.push_back(doc);
+        if (right == excluded.end() || right->doc_id != doc.doc_id) {
+            docs[kept++] = doc;
         }
     }
-    return result;
+    docs.resize(kept);
 }
 
-ScoredDocs add_scores_of_matching(const ScoredDocs& base, const ScoredDocs& optional) {
-    ScoredDocs result = base;
+void add_scores_of_matching_in_place(ScoredDocs& base, const ScoredDocs& optional) {
     auto right = optional.begin();
-    for (ScoredDoc& doc : result) {
+    for (ScoredDoc& doc : base) {
         while (right != optional.end() && right->doc_id < doc.doc_id) {
             ++right;
         }
@@ -96,30 +60,100 @@ ScoredDocs add_scores_of_matching(const ScoredDocs& base, const ScoredDocs& opti
             doc.score += right->score;
         }
     }
-    return result;
 }
 
-bool contains_position(std::span<const std::uint32_t> positions, std::size_t position) {
-    return std::ranges::binary_search(positions, static_cast<std::uint32_t>(position));
-}
-
-int phrase_frequency(const std::vector<PhraseTerm>& terms, const std::vector<std::span<const std::uint32_t>>& positions) {
-    int frequency = 0;
-    for (const std::uint32_t start : positions.front()) {
-        bool matches = true;
-        for (std::size_t i = 1; i < terms.size() && matches; i++) {
-            matches = contains_position(positions[i], start + terms[i].position);
+void add_sorted(ScoredDocs& merged, const ScoredDocs& known, const ScoredDocs& added) {
+    merged.clear();
+    merged.reserve(known.size() + added.size());
+    const ScoredDoc* at = known.data();
+    const ScoredDoc* const known_end = at + known.size();
+    for (const ScoredDoc& doc : added) {
+        while (at != known_end && at->doc_id < doc.doc_id) {
+            merged.push_back(*at++);
         }
-        frequency += matches ? 1 : 0;
+        if (at != known_end && at->doc_id == doc.doc_id) {
+            merged.push_back({doc.doc_id, at->score + doc.score});
+            ++at;
+        } else {
+            merged.push_back(doc);
+        }
+    }
+    merged.insert(merged.end(), at, known_end);
+}
+
+std::size_t advance_position(std::span<const std::uint32_t> positions, std::uint32_t wanted, std::size_t from) {
+    std::size_t low = from;
+    std::size_t high = positions.size();
+    while (low < high) {
+        const std::size_t middle = low + (high - low) / 2;
+        if (positions[middle] < wanted) {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    return low;
+}
+
+int phrase_frequency(const std::vector<PhraseTerm>& terms, const std::vector<std::span<const std::uint32_t>>& positions,
+                     std::vector<std::size_t>& pos_cursors) {
+    int frequency = 0;
+    const std::size_t count = terms.size();
+    for (std::size_t i = 0; i < count; i++) {
+        pos_cursors[i] = 0;
+    }
+    for (const std::uint32_t start : positions[0]) {
+        bool matches = true;
+        for (std::size_t i = 1; i < count; i++) {
+            const std::uint32_t wanted = start + static_cast<std::uint32_t>(terms[i].position);
+            const std::size_t at = advance_position(positions[i], wanted, pos_cursors[i]);
+            pos_cursors[i] = at;
+            if (at == positions[i].size() || positions[i][at] != wanted) {
+                matches = false;
+                break;
+            }
+        }
+        if (matches) {
+            frequency++;
+        }
     }
     return frequency;
 }
 
-std::vector<std::string_view> fields_of(const QueryContext& context, const std::optional<std::string>& field) {
-    if (field) {
-        return {*field};
+void match_in_field(const std::vector<PhraseTerm>& terms, const std::vector<PostingList>& lists, const FieldNorm& norm,
+                    std::span<const int> lengths, std::vector<std::size_t>& cursors,
+                    std::vector<std::size_t>& pos_cursors, std::vector<std::span<const std::uint32_t>>& positions,
+                    ScoredDocs& found) {
+    std::size_t lead = 0;
+    for (std::size_t i = 1; i < lists.size(); i++) {
+        if (lists[i].postings.size() < lists[lead].postings.size()) {
+            lead = i;
+        }
     }
-    return context.index.field_names();
+    cursors.assign(lists.size(), 0);
+    pos_cursors.assign(lists.size(), 0);
+    positions.resize(lists.size());
+    for (const std::uint32_t raw_doc : lists[lead].postings.doc_ids()) {
+        const int candidate = static_cast<int>(raw_doc);
+        bool present = true;
+        for (std::size_t i = 0; i < lists.size(); i++) {
+            const Postings& postings = lists[i].postings;
+            const std::size_t at = postings.lower_bound(candidate, cursors[i]);
+            cursors[i] = at;
+            if (at == postings.size() || postings.doc_id(at) != candidate) {
+                present = false;
+                break;
+            }
+            positions[i] = lists[i].positions_of(at);
+        }
+        if (!present) {
+            continue;
+        }
+        const int frequency = phrase_frequency(terms, positions, pos_cursors);
+        if (frequency > 0) {
+            found.push_back({candidate, apply_field_norm(norm, lengths, candidate, static_cast<double>(frequency))});
+        }
+    }
 }
 
 }
@@ -153,8 +187,9 @@ ScoredDocs BooleanQuery::execute(const QueryContext& context) const {
 
     ScoredDocs result;
     if (must.empty()) {
+        ScoredDocs scratch;
         for (ScoredDocs& matches : should) {
-            result = result.empty() ? std::move(matches) : unite(result, matches);
+            unite_into(result, std::move(matches), scratch);
         }
     } else {
         std::ranges::sort(must, {}, [](const ScoredDocs& matches) { return matches.size(); });
@@ -163,11 +198,11 @@ ScoredDocs BooleanQuery::execute(const QueryContext& context) const {
             result = intersect(result, must[i]);
         }
         for (const ScoredDocs& matches : should) {
-            result = add_scores_of_matching(result, matches);
+            add_scores_of_matching_in_place(result, matches);
         }
     }
     for (const ScoredDocs& matches : must_not) {
-        result = subtract(result, matches);
+        subtract_in_place(result, matches);
     }
     return result;
 }
@@ -203,55 +238,61 @@ void PhraseQuery::add_leaves(QueryLeaves& leaves) const {
 }
 
 ScoredDocs PhraseQuery::execute(const QueryContext& context) const {
+    ScoredDocs summed;
     if (terms.empty()) {
-        return {};
+        return summed;
     }
 
     const Scope scope = context.scope(field);
     const TermScorer scorer(scope, context.scoring);
-
-    std::vector<std::string> words;
+    double idf_of_phrase = 0.0;
     for (const PhraseTerm& phrase_term : terms) {
-        words.push_back(phrase_term.term);
+        idf_of_phrase += scorer.term_idf_sv(phrase_term.term);
     }
-    TermScorer::PhraseTally tally = scorer.phrase(words);
-    for (const std::string_view field_name : fields_of(context, field)) {
-        std::vector<PostingList> lists;
+
+    ScoredDocs merged;
+    ScoredDocs found;
+    std::vector<PostingList> lists;
+    lists.reserve(terms.size());
+    std::vector<std::size_t> cursors;
+    std::vector<std::size_t> pos_cursors;
+    std::vector<std::span<const std::uint32_t>> positions;
+
+    const std::size_t fields = field ? 1 : context.index.field_count();
+    for (std::size_t rank = 0; rank < fields; rank++) {
+        std::uint32_t fid = 0;
+        if (field) {
+            const std::optional<std::uint32_t> resolved = context.index.find_field_id(*field);
+            if (!resolved) {
+                continue;
+            }
+            fid = *resolved;
+        } else {
+            fid = context.index.field_id_at(rank);
+        }
+        lists.clear();
         for (const PhraseTerm& phrase_term : terms) {
-            const std::optional<PostingList> list = context.index.get_posting_list(field_name, phrase_term.term);
-            if (!list) {
+            const TermId tid = context.index.find_term_id(phrase_term.term);
+            if (tid == TermDictionary::none) {
                 break;
             }
-            lists.push_back(*list);
+            const ListId list = context.index.field_list_for_id(tid, fid);
+            if (list == PostingStore::none) {
+                break;
+            }
+            lists.push_back(context.index.posting_list_of(list));
         }
         if (lists.size() != terms.size()) {
             continue;
         }
-
-        const std::size_t lead = std::ranges::min_element(lists, {}, [](const PostingList& list) {
-                                     return list.postings.size();
-                                 }) - lists.begin();
-        std::vector<std::span<const std::uint32_t>> positions(lists.size());
-
-        for (const Posting candidate : lists[lead].postings) {
-            bool present = true;
-            for (std::size_t i = 0; i < lists.size() && present; i++) {
-                const Postings& postings = lists[i].postings;
-                const std::size_t found = postings.lower_bound(candidate.doc_id);
-                present = found != postings.size() && postings.doc_id(found) == candidate.doc_id;
-                if (present) {
-                    positions[i] = lists[i].positions_of(found);
-                }
-            }
-            if (!present) {
-                continue;
-            }
-            const int frequency = phrase_frequency(terms, positions);
-            if (frequency > 0) {
-                tally.add(field_name, candidate.doc_id, frequency);
-            }
-        }
+        found.clear();
+        const FieldNorm norm = make_field_norm(scope, context.scoring, fid);
+        match_in_field(terms, lists, norm, context.index.field_lengths_of(fid), cursors, pos_cursors, positions, found);
+        add_sorted(merged, summed, found);
+        summed.swap(merged);
     }
-
-    return tally.scores();
+    for (ScoredDoc& doc : summed) {
+        doc.score = scorer.combine(idf_of_phrase, doc.score);
+    }
+    return summed;
 }

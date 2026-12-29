@@ -223,18 +223,20 @@ std::optional<std::string> Index::stored(const std::string& key, const std::stri
 std::vector<Hit> Index::search(const std::string& query, std::size_t limit) const {
     std::shared_lock lock(impl->mutex);
     std::vector<Hit> hits;
-    for (const SearchHit& hit : impl->searcher().search(query, clamp_to_int(limit))) {
-        hits.push_back({hit.key, hit.score});
-    }
+    hits.reserve(std::min<std::size_t>(limit, 1024));
+    impl->searcher().search_each(query, limit, [&](int, double score, std::string_view key) {
+        hits.push_back({std::string(key), score});
+    });
     return hits;
 }
 
 std::vector<std::string> Index::suggest(const std::string& query, std::size_t limit) const {
     std::shared_lock lock(impl->mutex);
     std::vector<std::string> terms;
-    for (const Suggestion& suggestion : impl->searcher().suggest(query, limit)) {
-        terms.push_back(suggestion.term);
-    }
+    terms.reserve(std::min<std::size_t>(limit, 64));
+    impl->searcher().suggest_each(query, limit, [&](std::string_view term, std::size_t) {
+        terms.emplace_back(term);
+    });
     return terms;
 }
 

@@ -7,13 +7,11 @@
 #include "MatchPlan.h"
 #include "Query.h"
 #include "Scoring.h"
-#include <iostream>
-#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <vector>
-#include <unordered_map>
 
 class Indexer;
 
@@ -40,6 +38,13 @@ class Searcher {
         std::vector<Suggestion> suggest_scoped(const std::string& query_string, std::optional<std::string_view> field,
                                                std::size_t limit) const;
 
+        using HitEmit = void (*)(void* ctx, int doc_id, double score, std::string_view key);
+        using TermEmit = void (*)(void* ctx, std::string_view term, std::size_t doc_freq);
+        void search_direct(std::string_view query_string, std::optional<std::string_view> field, std::size_t top_k,
+                           void* ctx, HitEmit emit) const;
+        void suggest_direct(std::string_view query_string, std::optional<std::string_view> field, std::size_t limit,
+                            void* ctx, TermEmit emit) const;
+
     public:
         explicit Searcher(const Indexer& indexer, SearchOptions options = {});
         Searcher(const InvertedIndex& index, const Analyzer& analyzer, SearchOptions options = {});
@@ -53,4 +58,22 @@ class Searcher {
         std::vector<Suggestion> suggest(const std::string& query_string, std::size_t limit = 5) const;
         std::vector<Suggestion> suggest_in(std::string_view field, const std::string& query_string,
                                            std::size_t limit = 5) const;
+
+        template <typename Emit>
+        void search_each(std::string_view query_string, std::size_t top_k, Emit&& emit) const {
+            search_direct(
+                query_string, std::nullopt, top_k, &emit,
+                [](void* ctx, int doc_id, double score, std::string_view key) {
+                    (*static_cast<std::remove_reference_t<Emit>*>(ctx))(doc_id, score, key);
+                });
+        }
+
+        template <typename Emit>
+        void suggest_each(std::string_view query_string, std::size_t limit, Emit&& emit) const {
+            suggest_direct(
+                query_string, std::nullopt, limit, &emit,
+                [](void* ctx, std::string_view term, std::size_t doc_freq) {
+                    (*static_cast<std::remove_reference_t<Emit>*>(ctx))(term, doc_freq);
+                });
+        }
 };
